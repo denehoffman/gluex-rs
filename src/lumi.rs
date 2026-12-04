@@ -5,7 +5,7 @@
 
 use crate::calibrations::{CalibrationCatalog, CalibrationPayload, CalibrationSeries};
 use crate::ccdb::{CCDB, CCDBContext, CCDBError};
-use crate::core::Histogram;
+use crate::core::{Histogram, Id};
 use crate::rcdb::{RCDB, RCDBContext, RCDBError};
 use chrono::{DateTime, TimeZone, Utc};
 use laddu::LadduPhysicsError;
@@ -232,12 +232,18 @@ pub struct FluxCache {
 }
 
 pub(crate) struct LuminosityBatch {
-    pub histograms: HashMap<RunNumber, FluxHistograms>,
+    pub runs: HashMap<RunNumber, RunLuminosity>,
     pub missing: HashMap<RunNumber, &'static str>,
 }
 
+pub(crate) struct RunLuminosity {
+    pub histograms: FluxHistograms,
+    pub density_assignment: Id,
+    pub density_relative_error: f64,
+}
+
 struct FluxCacheBatch {
-    entries: HashMap<RunNumber, FluxCache>,
+    entries: HashMap<RunNumber, (FluxCache, Id)>,
     missing: HashMap<RunNumber, &'static str>,
 }
 
@@ -444,7 +450,17 @@ fn get_flux_cache(
         let data = entry.payload();
         let density = required_double(data, 0, 0, density_series.provenance().table())?;
         let error = required_double(data, 1, 0, density_series.provenance().table())?;
-        target_scattering_centers.insert(run, (density * factor, error * factor));
+        if !density.is_finite() || density <= 0.0 || !error.is_finite() || error < 0.0 {
+            return Err(invalid_schema(
+                density_series.provenance().table(),
+                "target density must be positive and finite with a finite nonnegative error",
+            )
+            .into());
+        }
+        target_scattering_centers.insert(
+            run,
+            ((density * factor, error * factor), entry.assignment_id()),
+        );
     }
 
     if run_period == RunPeriod::RP2019_11 {
@@ -490,7 +506,9 @@ fn get_flux_cache(
             continue;
         };
         let photon_endpoint_calibration = photon_endpoint_calibration.get(&run).copied();
-        let Some(&target_scattering_centers) = target_scattering_centers.get(&run) else {
+        let Some(&(target_scattering_centers, density_assignment)) =
+            target_scattering_centers.get(&run)
+        else {
             missing.insert(run, "target density");
             continue;
         };
@@ -521,18 +539,21 @@ fn get_flux_cache(
         };
         cache.insert(
             run,
-            FluxCache {
-                livetime_scaling,
-                pair_spectrometer_parameters,
-                photon_endpoint_energy,
-                tagm_tagged_flux: microscope_flux_rows,
-                tagm_scaled_energy_range: microscope_energy_rows,
-                tagh_tagged_flux: hodoscope_flux_rows,
-                tagh_scaled_energy_range: hodoscope_energy_rows,
-                photon_endpoint_calibration,
-                target_scattering_centers,
-                coherent_energy,
-            },
+            (
+                FluxCache {
+                    livetime_scaling,
+                    pair_spectrometer_parameters,
+                    photon_endpoint_energy,
+                    tagm_tagged_flux: microscope_flux_rows,
+                    tagm_scaled_energy_range: microscope_energy_rows,
+                    tagh_tagged_flux: hodoscope_flux_rows,
+                    tagh_scaled_energy_range: hodoscope_energy_rows,
+                    photon_endpoint_calibration,
+                    target_scattering_centers,
+                    coherent_energy,
+                },
+                density_assignment,
+            ),
         );
     }
     Ok(FluxCacheBatch {
@@ -769,7 +790,7 @@ fn flux_histograms_for_run(
             .tagh_flux
             .fill_weighted_with_error(energy, count, error)?;
     }
-    let (scattering_centers, scattering_centers_error) = data.target_scattering_centers;
+    let (scattering_centers, _) = data.target_scattering_centers;
     for index in 0..histograms.tagged_flux.bins() {
         let flux = histograms.tagged_flux.counts()[index];
         if flux <= 0.0 {
@@ -777,11 +798,10 @@ fn flux_histograms_for_run(
         }
         let luminosity = flux * scattering_centers / 1e12;
         let flux_error = histograms.tagged_flux.errors()[index] / flux;
-        let target_error = scattering_centers_error / scattering_centers;
         histograms.tagged_luminosity.set_count(index, luminosity)?;
         histograms
             .tagged_luminosity
-            .set_error(index, luminosity * target_error.hypot(flux_error))?;
+            .set_error(index, luminosity * flux_error)?;
     }
     Ok(histograms)
 }
@@ -842,12 +862,12 @@ impl Luminosity {
             cache.extend(batch.entries);
             missing.extend(batch.missing);
         }
-        let mut histograms = HashMap::new();
+        let mut runs = HashMap::new();
         for &run in run_numbers {
             if options.interrupted() {
                 return Err(RCDBError::from(crate::execution::interrupted_error()).into());
             }
-            let Some(data) = cache.get(&run) else {
+            let Some((data, density_assignment)) = cache.get(&run) else {
                 missing
                     .entry(run)
                     .or_insert("luminosity inputs after run constraints");
@@ -857,14 +877,16 @@ impl Luminosity {
                 missing.insert(run, "photon endpoint calibration");
                 continue;
             }
-            histograms.insert(
+            let (density, density_error) = data.target_scattering_centers;
+            runs.insert(
                 run,
-                flux_histograms_for_run(edges, run, data, ctx.coherent_peak())?,
+                RunLuminosity {
+                    histograms: flux_histograms_for_run(edges, run, data, ctx.coherent_peak())?,
+                    density_assignment: *density_assignment,
+                    density_relative_error: density_error / density,
+                },
             );
         }
-        Ok(LuminosityBatch {
-            histograms,
-            missing,
-        })
+        Ok(LuminosityBatch { runs, missing })
     }
 }

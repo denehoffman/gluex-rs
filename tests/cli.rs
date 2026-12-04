@@ -25,12 +25,25 @@ fn assert_histograms_close(actual: &Histogram, expected: &Histogram) {
 }
 
 #[test]
-fn lumi_matches_the_library_histograms_for_fixture_inputs() {
+fn lumi_matches_the_joint_workflow_for_a_shared_density_across_periods() {
     let ccdb = fixtures::ccdb();
     let rcdb = fixtures::rcdb();
+    rusqlite::Connection::open(ccdb.path())
+        .unwrap()
+        .execute("UPDATE runRanges SET runMin = 40856 WHERE id = 2", [])
+        .unwrap();
+    rusqlite::Connection::open(rcdb.path())
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO runs (number) VALUES (40856);
+             INSERT INTO conditions (text_value, int_value, float_value, bool_value, run_number, condition_type_id)
+             VALUES ('Be 75um', 0, 0, 0, 40856, 33);",
+        )
+        .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_gluex"))
         .args([
-            "lumi", "--run", "f18=2", "--bins", "2", "--min", "8.0", "--max", "9.0", "--rcdb",
+            "lumi", "--run", "s18=2", "--run", "f18=2", "--bins", "2", "--min", "8.0", "--max",
+            "9.0", "--rcdb",
         ])
         .arg(rcdb.path())
         .arg("--ccdb")
@@ -51,7 +64,7 @@ fn lumi_matches_the_library_histograms_for_fixture_inputs() {
     )
     .unwrap();
     let runs = gx
-        .runs(RunSelection::period(RunPeriod::RP2018_08))
+        .runs(RunSelection::runs([40_856, 50_685, 50_697]))
         .unwrap()
         .collect()
         .unwrap();
@@ -59,11 +72,15 @@ fn lumi_matches_the_library_histograms_for_fixture_inputs() {
         .workflows()
         .luminosity(
             &runs,
-            ReconstructionSelection::periods([(
-                RunPeriod::RP2018_08,
-                RESTVersionSelection::try_new(RunPeriod::RP2018_08, 2)
-                    .expect("fixture REST version must exist"),
-            )]),
+            ReconstructionSelection::periods([RunPeriod::RP2018_01, RunPeriod::RP2018_08].map(
+                |period| {
+                    (
+                        period,
+                        RESTVersionSelection::try_new(period, 2)
+                            .expect("fixture REST version must exist"),
+                    )
+                },
+            )),
             [8.0, 8.5, 9.0],
         )
         .collect()

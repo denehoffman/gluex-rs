@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import sqlite3
 from typing import TYPE_CHECKING
@@ -29,11 +30,16 @@ def test_root_luminosity_workflow_retains_run_and_procedure_evidence() -> None:
 
     assert result.histograms.tagged_flux.counts[1] == pytest.approx(TAGGED_FLUX)
     assert result.histograms.tagged_luminosity.counts[1] == pytest.approx(TAGGED_LUMINOSITY)
+    density_shift = TAGGED_LUMINOSITY * 0.35 / 70.92
+    assert result.target_density_shifts == {10008: pytest.approx([0, density_shift])}
+    assert result.histograms.tagged_luminosity.errors[1] == pytest.approx(
+        math.hypot(result.counting_errors[1], density_shift)
+    )
     assert result.report.selected_runs == (50685,)
     assert result.report.used_runs == (50685,)
     assert result.report.excluded_runs == ()
     assert result.report.complete
-    assert result.provenance.procedure_version == 'gluex-luminosity-v1'
+    assert result.provenance.procedure_version == 'gluex-luminosity-v2'
     assert result.provenance.procedure_status == 'canonical'
     assert any('pair production' in reference for reference in result.provenance.references)
     assert any('target length' in assumption for assumption in result.provenance.assumptions)
