@@ -1,0 +1,408 @@
+# gluex-rs feature and maintenance roadmap
+
+These are proposals for review. The gluex-rs findings are based on source inspection at `5cb8245`. The Python examples are API sketches.
+
+I’d start with the high-impact I/O and luminosity fixes and a small ReactionFilter channel parser. Dataset inventories, the plotting style, and PDG lookups can be useful on their own. A shared `K_S K_S` case can then exercise channel construction, PWA models, AmpTools import, and angular moments before tackling PAWIAN export.
+
+## Feature candidates
+
+Use public names that describe the operation and take the reaction or topology as input. Record the first supported topologies as implementation scope. Report unsupported cases at the operation that needs them.
+
+### 1. Construct laddu channels from GlueX ReactionFilter syntax
+
+Treat “GlueX channel syntax” here as the numeric ReactionFilter input used by `halld_recon`. A production string uses `beam_target__products`, and a decay string uses `parent__daughters`. Config files wrap these in `ReactionN` and `ReactionN:DecayK`, with optional `:Flags` and `:Name` entries. The values are GlueX `Particle_t` IDs, so `1` is a photon, `14` is a proton, and `16` is a `K_S`. Add a checked reverse lookup using the numeric table behind `Particle.to_geant3()`. [GlueX ReactionFilter documentation](https://halldweb.jlab.org/wiki/index.php/ReactionFilter), [halld_recon parser and examples](https://github.com/JeffersonLab/halld_recon/blob/master/src/plugins/Analysis/ReactionFilter/DReaction_factory_ReactionFilter.cc#L7-L38), [gluex-rs particle codes](../src/core/particles.rs#L151)
+
+**Approved parser entry point and selection.** Use one `gluex.channels.parse_reaction_filter()` to accept a config path, a bare production string, or multiline config text and return one typed reaction. The numeric `reaction` selector refers to the `ReactionN` label in the config. With `reaction=None`, select the sole reaction automatically. For a config with several reactions, require `reaction=` and list the available reaction numbers and names in the error.
+
+**Approved input signature.** Use `parse_reaction_filter(text: str | None = None, *, path: str | Path | None = None, reaction: int | None = None)`. Require exactly one of `text` and `path`. A positional string is reaction text, and `path=` accepts a string or a `Path`. Raise `TypeError` if both inputs are supplied or both are omitted.
+
+Start with GlueX photoproduction. Preserve the source, ordered particle slots, decays, and flags, and lower the topology to a `laddu.Channel` with stable labels for repeated particles. Resolve raw and fitted four-vector columns separately against an optional dataset or tree schema. Reuse laddu’s channel graph to represent decays with more than two daughters. The existing `GenerationConfig.to_channel` also configures a beam source and production proposal for generation. Those inputs would still come from an explicit generation configuration. [gluex-rs generation builder](../src/generation/config.rs#L452)
+
+**Approved decay expansion.** Automatically apply the defaults from a pinned, supported `halld_recon` revision. Retain the authored input and distinguish explicit decay steps from defaults in the resolved topology. Verify nested and repeated species against the actual parser. The wiki describes one explicit decay per species, while the inspected parser consumes matching explicit decay rows as it walks the graph. [Decay expansion in halld_recon](https://github.com/JeffersonLab/halld_recon/blob/master/src/plugins/Analysis/ReactionFilter/DReaction_factory_ReactionFilter.cc#L233-L253)
+
+**Agreed naming direction.** Derive the same analysis slot names for the laddu channel and both schema factories. Reserve `beam` and `target` for those roles. Derive other base names from the supported particle catalogue and number repeated species in resolved reaction order across production and decay steps. The proposed spelling uses snake case and suffixes such as `k_short_1` and `k_short_2`. If a suffix would collide with a particle base name, use the reserved double underscore separator, for example `helium__3` for the third helium slot. Keep topology position on each slot and use the tree's `PositionToNameMap` to bind ROOT fields when available. Validate unique names across the full supported catalogue and stable order for repeated and nested decays. [gluex-rs particle names](../src/core/particles.rs#L419), [ROOT branch naming and positions](https://github.com/JeffersonLab/halld_recon/blob/master/src/libraries/ANALYSIS/DEventWriterROOT.cc#L348-L471)
+
+**Approved target convention.** The typical GlueX analysis target is a stationary proton. Bind its four-vector as a constant so the channel can infer a different edge using four-momentum conservation. If the reaction names another target, use that species and its mass for the at-rest four-vector. Allow the caller to supply target kinematics for special cases.
+
+**Approved missing and inclusive particle handling.** Preserve `m` markers and distinguish a known missing species from `m0`, an inclusive system of unknown composition. An explicit four-vector binding takes precedence. Otherwise, use laddu's inference when a vertex has one four-vector to solve and the other momenta are known or can be resolved through the channel. Represent `m0` as one edge with no assigned mass. It can provide a missing-mass-squared expression, such as `channel.s("missing")`, when its momentum is resolvable. Report the edge and vertex when the momenta are unresolved or ambiguous. Treat fit flags such as `M16` as metadata about the reconstruction. [ReactionFilter missing-particle syntax](https://halldweb.jlab.org/wiki/index.php/ReactionFilter#Reaction_Definition), [laddu channel momentum inference](https://docs.rs/crate/laddu-physics/0.30.0/source/src/channel/resolution.rs)
+
+Offer tree metadata as a later input for matching named slots to actual branches. ROOT tree basenames such as `ksks__B4_M16` can be aliases or generated names. For reliable topology, resolve the name through the launch configuration or use the available `DReaction` metadata. The tree’s decay map can omit intermediate steps. Validate the proposal on a simple two-body reaction, a nested or three-body decay, and the repeated `K_S` channel before using it to drive PWA or tree ingestion. [Analysis Tree reaction metadata](https://halldweb.jlab.org/wiki/index.php/Analysis_TTreeFormat#TTree_Format:_DReaction_Info)
+
+### 2. Production dataset paths and inventories
+
+**Approved entry point and scope.** Use `gluex.datasets.Production(root=..., period=..., version=...)` to capture the storage root, `RunPeriod`, and analysis production version. Start with `production.data(stem=..., runs=...)` for files on a local or mounted filesystem. The production `ver##` is independent of the REST reconstruction version. Track Rucio integration separately.
+
+**Approved dataset identifier.** Use the exact production stem, such as `tree_ksks__B4_M16`, without a run suffix or `.root` extension. Preserve the published flag order as part of that stem. The reader's `tree=` argument separately selects a `TTree` within a ROOT file. A later ReactionFilter helper, such as `reaction.stem_name`, could supply a known stem when the launch naming information is available.
+
+**Approved return and layout.** `production.data()` returns a list of paths in deterministic run order. An explicit request raises an error if the requested dataset path or any requested run is missing. Omit `runs=` to discover the run files present. The first version resolves the canonical data layout with one merged file per run. Split layouts and richer inventories are later candidates.
+
+The local `K_S K_S` inventory gives three examples to test. The patterns below use placeholders for the recorded `name`, `flags`, `tag`, and `run`.
+
+| Sample | Observed pattern |
+| --- | --- |
+| Data | `RunPeriod-YYYY-MM/analysis/ver##/tree_<name>__<flags>/merged/tree_<name>__<flags>_<run>.root` |
+| Accepted MC | `RunPeriod-YYYY-MM/flat_MC/ver##/trees/tree_<name>__<flags>_<tag>/tree_<name>__<flags>_<tag>_<run>.root` |
+| Generated MC | `RunPeriod-YYYY-MM/flat_MC/ver##/thrown/tree_thrown_<tag>_<run>.root` |
+
+Validate these layouts against another production before making defaults. Allow caller-supplied templates for other MC campaigns and site mirrors. GlueX’s Rucio namespace also documents merged files without a run suffix. Pairing accepted and generated files by run can help resolve paths. Event-level pairing needs verified identifiers from the samples. [`K_S K_S` input inventory](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/inputs/root-inputs.json), [GlueX run periods](https://halldweb.jlab.org/wiki/index.php/Run_Periods), [GlueX Rucio namespace](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)
+
+### 3. Read Analysis Trees and Thrown Trees into laddu
+
+**Approved Python entry points.** Add `gluex.io.read_analysis_tree(path, *, schema, tree=None)` and `gluex.io.read_thrown_tree(path, *, schema, tree=None)`, both returning a `laddu.Dataset`. Add a shared `gluex.io.inspect_tree(path)` for tree names, entry counts, branches, particle slots, and available kinematics. Inspect the file directory to find the tree. Standard production files contain one `TTree`, so callers can omit `tree`. When selection is ambiguous, list the candidate names and ask for `tree=`. Generate a schema from a typed ReactionFilter reaction with `AnalysisTreeSchema.from_reaction()` or `ThrownTreeSchema.from_reaction()`, or review a schema suggestion from `inspect_tree()` before passing it to a reader.
+
+**Approved row shapes.** Flatten Analysis Trees to one row per stored combination. Keep exact integer run and event numbers, source-entry identity, the original combination index, and the beam index. Apply any best-combination selection as a separate operation. Flatten Thrown Trees to one row per generated event once truth particles can be mapped to fixed output slots.
+
+**Approved Analysis Tree schema.** `AnalysisTreeSchema` maps output names to fields from the inspected tree. Each four-vector field identifies its particle slot and measured or fitted source. A projection can carry both sources under distinct output names. The schema also supports other fields, and the reader retains the standard identifiers. In this example, `tree` is the selected tree from `inspect_tree()`.
+
+```python
+import gluex
+import laddu
+
+schema = gluex.io.AnalysisTreeSchema(
+    p4s={
+        "beam": tree.beam.measured,
+        "recoil": tree.particles["Proton"].fitted,
+    },
+)
+data = gluex.io.read_analysis_tree("data.root", schema=schema)
+data.write_to(laddu.ParquetSink("data.parquet"))
+```
+
+**Approved optional MC linking.** `read_linked_mc()` takes `accepted_schema=` and `thrown_schema=` and returns two datasets, accepted first and thrown second. Each accepted combination carries its generated parent's source-entry identity. Preserve the original source-entry identities in both datasets. The default `MCMatch.by_event_number()` verifies `(run number, event number)` is unique at the source-entry level. Some productions merge subfiles that each start numbering events at 1. For those inputs, pass `MCMatch.by_truth_kinematics()` explicitly to compare embedded generator truth among the candidates. The typed constructors provide a place for future matching options. [Existing `K_S K_S` truth matching](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/mc_linkage.py#L19)
+
+```python
+acc, gen = gluex.io.read_linked_mc(
+    accepted="accepted.root",
+    thrown="thrown.root",
+    accepted_schema=acc_schema,
+    thrown_schema=gen_schema,
+    match_by=gluex.io.MCMatch.by_truth_kinematics(),
+)
+```
+
+**Approved Thrown Tree schema.** Use a `ThrownTreeSchema` with named output slots and typed particle selectors. When otherwise identical selectors omit `occurrence`, assign the matching particles in stored array order to the slots in schema order and require exactly the declared number of matches. Explicit, one-based `occurrence=` supports intentionally selecting one member of a larger group. Native Thrown Trees store an event-local particle list and parent indices, so validate the declared or suggested topology against the input. [GlueX thrown tree format](https://halldweb.jlab.org/wiki/index.php/Analysis_TTreeFormat#Thrown_Products)
+
+**Approved standard fields.** Use one library-defined default set for Analysis Tree schemas generated from a reaction or suggested by inspection. Start with raw fit χ² and NDF, measured RF and beam timing and position, and target-center Z where available. Callers can inspect or change the set on the schema. The production ROOT format stores target-center Z in `TTree` user info under `MiscInfoMap`. [GlueX tree metadata](https://halldweb.jlab.org/wiki/index.php/Analysis_TTreeFormat#TTree_Format:_DReaction_Info)
+
+**Backend and packaging questions.** Check a small native GlueX ROOT fixture against ROOT for the full user-info list and combo four-vector layouts. oxyroot 0.1.25 has a test for simple `TList` and `TMap` user info, so test that read path against the GlueX metadata. uproot can load extended `TTree` metadata, but its built-in models do not include ROOT's custom `TMap` streamer. Its TTree writer separately supports a shared counter for grouped jagged arrays. Check the exact count leaf, branch types, and values by opening the result in AmpTools. If Python code is needed, evaluate a mixed maturin layout with typed Python modules under public `gluex`, generated stubs for `gluex._native`, and `py.typed` in the package. Verify imports and types from an installed wheel. [oxyroot user-info test](https://docs.rs/crate/oxyroot/0.1.25/source/tests/7_tree_with_user_info.rs), [ROOT TMap streamer](https://root.cern.ch/doc/master/TMap_8cxx_source.html#l00360), [uproot TTree writer](https://uproot.readthedocs.io/en/latest/uproot.writing.writable.WritableTree.html), [maturin mixed projects](https://www.maturin.rs/project_layout.html)
+
+**Approved validation rules.** Missing required projection data raises an error with file and tree and, where applicable, entry and slot. Inspection reports unavailable optional standard fields, and a read omits such a field consistently across its inputs. Preserve stored fit diagnostics without applying a fit-quality cut during import. GlueX normally keeps converged fits, and its writer records `NDF_KinFit=0` if a combo without fit results is retained. A linked read requires one generated parent per accepted event and reports representative missing or ambiguous links as errors. Generated events without an accepted match stay in the thrown output. [GlueX ReactionFilter fit settings](https://halldweb.jlab.org/wiki/index.php/ReactionFilter#Kinematic_Fitter), [halld_recon combo writer](https://github.com/JeffersonLab/halld_recon/blob/master/src/libraries/ANALYSIS/DEventWriterROOT.cc#L2149-L2182)
+
+Choose exact standard-field selection syntax alongside the first schema implementation. Use small native GlueX fixtures to check branch availability and the distinction between combo-indexed objects and shared objects reached through per-combo indices. [GlueX Analysis TTree format](https://halldweb.jlab.org/wiki/index.php/Analysis_TTreeFormat), [Domain language](../CONTEXT.md), [`K_S K_S` reader](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/ingest.py)
+
+### 4. `gluex.pwa` model builders
+
+Use a general model-building entry point, sketched as `gluex.pwa.build_model()`. The first implementation supports polarized two-pseudoscalar photoproduction, using `γp → K_S K_S p` as the worked channel. A distinguishable pair such as `π⁰η` would be a useful second example because it exercises different symmetry rules.
+
+**Approved return type.** Return a `laddu.Model` directly. Use laddu's model tags for wave projections. The frame, coherent sums, normalization, and phase anchors belong to the builder conventions. Decide how to expose those conventions separately if a workflow needs them for review or export.
+
+**Approved wave API.** Build from a caller-selected sequence of `gluex.pwa.Wave(j=..., m=..., reflectivity=...)` values. Reuse `laddu.J` and `laddu.M` for the angular quantum numbers and `laddu.Parity.POSITIVE` or `laddu.Parity.NEGATIVE` for the Python reflectivity sign. For two pseudoscalars, the coupled daughter spin is zero and `L=J`. A caller with a `laddu.PartialWave` can pass `partial_wave.j`, and a caller with a `laddu.AllowedPartialWave` can pass `allowed_wave.wave.j`. Callers can build a list with a comprehension.
+
+**Approved selection-rule ownership.** Use laddu's `SelectionRules` and `RuleSet` for wave discovery. An expanded scan without a known parent belongs in laddu. gluex-rs builds models from the selected production waves using GlueX conventions. Use the polarized `K_S K_S` analysis and comparison fixtures to check identical-particle exchange, wave labels, and intensity normalization. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/main/docs/tutorials/quantum-rules.md), [`K_S K_S` amplitude implementation](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/amplitudes.py)
+
+**Approved first builder scope.** Support both helicity and Gottfried–Jackson through typed `gluex.pwa.Frame` choices. Use the specified producing beam, recoil, and daughter pair to define the frames consistently. Start with one mass-independent complex coefficient per selected wave for binned studies. Add per-wave mass-dependent dynamics later for more complex unbinned models. Whether that uses a separate builder or an optional argument remains open.
+
+**Decay argument naming.** Use `daughters=` for the outgoing particles of a decay vertex. Keep it a sequence so the same operation can accept multibody decays as support expands. The first model implementation validates the two-pseudoscalar case.
+
+**Approved frame default.** Use `Frame.HELICITY` when `frame=` is omitted. Callers can select `Frame.GOTTFRIED_JACKSON` explicitly.
+
+**Approved coefficient convention.** Fix one reference phase in each populated reflectivity sector and one reference magnitude across the model. This leaves the relative strength of the sectors free. Choose the references deterministically and let callers select a different reference. Return relative intensities by default. For extended fits, accept an optional caller-supplied positive laddu `intensity_scale=` expression that multiplies the final intensity once. This overall scale is separate from per-wave mass dependence. [`K_S K_S` reference coefficients](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/amplitudes.py#L158), [laddu likelihood conventions](https://github.com/denehoffman/laddu/blob/main/docs/tutorials/likelihoods.md)
+
+### 5. Angular moments through momentous
+
+**Approved adapter boundary.** Add an optional `gluex.moments.event_sample()` that takes a `laddu.Dataset` and returns a native `momentous.EventSample`. Share the GlueX frame and linear-polarization expressions with the PWA builder and preserve the dataset's stored weights. Use `daughters=` for the decay products. The first angular adapter follows the two-body moment conventions. Callers use momentous directly for the basis, acceptance, coordinate response, MC uncertainty model, and extraction result. Select mass and momentum-transfer bins on the input datasets before creating samples.
+
+**Approved grouping default.** Use recognized GlueX source-entry identity to group reconstructed combinations. For linked accepted MC, use the generated-parent identity that its rows share with the thrown dataset. Use the thrown dataset's own source-entry identity for generated MC. Accept explicit `events=` for alternate groupings and require it when the expected provenance is unavailable. Ordinary `(run_number, event_number)` alone can be ambiguous for merged MC. Choosing shared IDs and choosing truth or reconstructed coordinates are separate decisions when constructing a `momentous.Acceptance`.
+
+**Validation.** Compare a polarized toy with direct momentous use. Verify daughter ordering, frame, and the polarization angle relative to the production plane. Include grouped accepted hypotheses and signed stored weights. Verify a common laddu version when packaging the optional integration. momentous requires Python 3.12 while gluex-rs currently supports 3.11. [momentous extraction guide](https://github.com/denehoffman/momentous/blob/8d726b374734dd07ef056e07981a865c5bcb9cf7/docs/extraction.md), [momentous package and examples](https://pypi.org/project/momentous/), [GlueX moment analysis reference](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=6124), [gluex-rs package metadata](../pyproject.toml)
+
+### 6. AmpTools configuration import
+
+**Approved entry point.** `gluex.amptools.read_config(path)` returns an inspectable config with source locations, reaction and coherent-sum declarations, amplitude factors, and dataset roles. `config.to_laddu()` returns an ordered mapping from reaction names to `laddu.Model` objects, including for a single reaction. `config.to_laddu(reaction=...)` returns that specific model. Use consistent parameter names for coefficient ties across the models. Callers compose their likelihood in laddu with the datasets and normalization appropriate to each reaction.
+
+**Agreed first-draft scope.** Cover the typical model-building keywords and multiple common amplitude classes in the first draft. Use `Zlm` as one validation fixture. Port amplitude factors to laddu expressions, starting with the event-dependent calculations that AmpTools caches as user variables. Retain parameter dependencies in the expressions and let laddu manage evaluation and caching.
+
+**Approved coverage criterion.** Choose amplitude ports by the complete reference configs they enable from `halld_sim` and representative analyses. The sampled analysis templates use `BreitWigner` and `ThreePiAngles`. The simulation examples and the comparison fixture also suggest `Zlm`, `Ylm`, `TwoPSAngles`, `TwoPSHelicity`, `TwoPiAngles`, `Vec_ps_refl`, and `BreitWigner3body`. Add common composition and line-shape factors as supported configs require them. Include `include`, `define`, `loop`, `reaction`, `sum`, `amplitude`, `parameter`, `initialize`, `constrain`, `scale`, and `permute` in the proposed keyword coverage. Preserve reader declarations (`data`, `bkgnd`, `genmc`, `accmc`) and `normintfile` metadata. Emit source-located errors for model directives or amplitude classes the converter cannot honor. [AmpTools parser](https://github.com/mashephe/AmpTools/blob/master/AmpTools/IUAmpTools/ConfigFileParser.cc), [parser test config](https://github.com/mashephe/AmpTools/blob/master/UnitTests/parserTest.cfg), [halld_sim amplitude catalogue](https://github.com/JeffersonLab/halld_sim/tree/master/src/libraries/AMPTOOLS_AMPS)
+
+**Model semantics to preserve.** Multiply factors attached to the same amplitude within each permutation, then apply AmpTools' permutation sum and normalization. Within each coherent sum, multiply each complex production coefficient by its own `scale` value and its amplitude expression. Add those complex terms before squaring. Add the resulting intensities across sums. `constrain` shares the underlying coefficient across amplitudes and reactions, with each amplitude retaining its own scale and sum. Preserve initialization semantics and resolve loop expansion before translating the models. [AmpTools amplitude evaluation](https://github.com/mashephe/AmpTools/blob/master/AmpTools/IUAmpTools/AmplitudeManager.cc#L541-L585), [scaled production coefficient](https://github.com/mashephe/AmpTools/blob/master/AmpTools/IUAmpTools/AmpToolsInterface.cc#L718-L727)
+
+**Validation.** Compare raw intensities on identical events and parameters, then check accepted and generated integrals and the combined objective. Include interference, permutations, shared coefficients with different scales, and an expanded multi-reaction fixture. Account for event weighting and event-count normalization when comparing against the public AmpTools intensity reporting API. Use existing laddu amplitude expressions where numerical agreement holds. [Polarized GlueX conventions in AmpTools](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=4094), [existing event I/O](format-io.md)
+
+### 7. PAWIAN configuration generator
+
+**Approved output scope.** Generate a version-targeted `gammapReactionApp` configuration and its starting-parameter file. Refer to existing data and MC files by path. Event-file writing is a separate call to the existing Pawian writer.
+
+**Approved shared layout.** Use a typed event layout with the config and event-file writer. It carries the declared final-state order, four-vector component order, units, and eventwise polarization. Use the existing writer defaults of `Px Py Pz E` in GeV, with weights and polarization disabled. Represent data and MC weight flags separately where the PAWIAN config distinguishes them.
+
+**Approved programmatic input.** Define the fit entirely in Python through strongly typed classes with optional keyword-only arguments for common settings. Use one general PAWIAN config entry point, taking reaction and model declarations as input. Start with photoproduction, with support for eventwise linear polarization. Use the two-pseudoscalar comparison as a reference fixture and validate support for a given topology when generating the configuration.
+
+**Approved parameter generation.** Generate the starting-parameter names in Python for the supported PAWIAN version. Verify the complete generated list against `dumpDefaultParams` in tests. Use the `dene_development` checkout's `Examples/gammap/comparison/` fixture to verify the supported dialect, event layout, parameter names, and numerical agreement. [PAWIAN parser arguments](https://panda-wiki.gsi.de/PWA/ParserArguments), [PAWIAN software](https://panda-wiki.gsi.de/PWA/PawianPwaSoftware), [existing event I/O](format-io.md)
+
+### 8. AmpTools event writer
+
+**Approved writer API.** Add `gluex.io.write_amptools()` and make `gluex.io.amptools_format()` writable. Use the declared final-state column order for the native `kin` tree. Preserve event weights and the physical beam four-vector by default. `pol_in_beam=True` explicitly encodes linear polarization for the eventwise AmpTools `Zlm` convention, matching the reader's option. [Existing AmpTools reader](format-io.md)
+
+**Verified counted-array workaround.** oxyroot 0.1.25 leaves writing a variable-length leaf count unimplemented. An uproot `mktree()` writer can group the four final-state `float32` arrays as one jagged record, with a single counter named `NumFinalState` and the native branch names. A scratch file written in two batches passed ROOT 6.40's check that all four `Float_t` leaves point to the same `Int_t` counter. The Hall D `ROOTDataReader` compiled against ROOT 6.40 read both rows with the expected beam, ordered final-state vectors, and signed weights. The installed gluex-rs reader also loaded both rows and their weights in separate default and streaming reads. Use this layout as the reference for the Python writer. [oxyroot leaf writer](https://docs.rs/crate/oxyroot/0.1.25/source/src/rtree/leaf.rs), [uproot TTree writer](https://uproot.readthedocs.io/en/latest/uproot.writing.writable.WritableTree.html)
+
+**Approved first backend.** Use uproot and Awkward as optional dependencies for the Python writer. Revisit a native Rust writer when the in-development Rust ROOT I/O crate can emit the verified layout.
+
+### 9. Standardized Barlow comparisons
+
+**Approved API.** Use one `gluex.systematics.barlow(nominal, variation, *, uncertainty=...)` function and one result type for a nominal/variation pair. Callers choose the uncertainty calculation through a typed `BarlowUncertainty`. For paired bootstrap fits, `BarlowUncertainty.from_paired_draws()` matches valid fits by draw ID and uses the sample standard deviation of the paired differences. With a supplied joint covariance, use `Var(variation − nominal) = Var(variation) + Var(nominal) − 2 Cov(nominal, variation)`. Make the classic difference-of-variances calculation an explicit choice for cases where the smaller variance represents the covariance.
+
+**Approved diagnostic scope.** Report the signed shift `variation − nominal`, the uncertainty of that shift, the absolute standardized shift, method, status, and matched draw count where applicable. Distinguish identical estimates with zero uncertainty from a nonzero shift with zero uncertainty, and report insufficient valid pairs explicitly. The caller sets any cutoff and decides whether to adopt the shift into a systematic uncertainty budget. A later batch API could align bins by key and return a table for review plots and covariance assembly. [Barlow’s paper](https://arxiv.org/abs/hep-ex/0207026), [`K_S K_S` comparison code](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/cross_sections.py#L435)
+
+### 10. Model selection and regularization
+
+**Approved fit-result API in laddu.** Expose `fit.aic` and `fit.bic(n_observations=...)` for comparable fits using the maximized, unpenalized log likelihood. Count independently fitted real parameters once after fixed parameters, shared parameters, and phase constraints. Compute `AIC = −2 log L + 2k` and `BIC = −2 log L + k log n`. The caller supplies the independent observation count for BIC. Use the same observations and likelihood convention when ranking fits. Signed weights and other pseudo-likelihoods need an explicit statistical policy before reporting standard criteria.
+
+**Approved first regularization deliverable.** Write a GlueX worked example using laddu’s existing `LassoPenalty` and `RidgePenalty`. Scan strengths, record the seed, convergence, and unpenalized objective at each solution, and keep combinations from the same physical event together in any held-out split. Use a reference magnitude for shape-only fits. When selecting waves, define activity at the wave level, and score a separate unpenalized refit of the selected model. Use the example to identify which parts warrant generalization. [laddu likelihoods](https://github.com/denehoffman/laddu/blob/main/docs/tutorials/likelihoods.md), [Guegan et al., *Model selection for amplitude analysis*](https://arxiv.org/abs/1505.05133)
+
+### 11. Diagnostic plots
+
+**Approved direct plotting API.** `gluex.plotting.plot_kinfit_quality(data, mc=..., cut=...)` reads χ² and NDF from the standard Analysis Tree schema fields. Plot one count per valid combo by default, use common bins for data and accepted MC, and make event weighting and normalization opt-in. Draw the optional cut as a reference line without filtering the input. Report invalid rows, including zero NDF. Fit-projection goodness of fit is a separate calculation. Callers can compute raw histograms independently when needed. [`K_S K_S` input branches](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/ingest.py)
+
+**Approved mass combinations.** `gluex.plotting.plot_mass_combinations(data, reaction)` enumerates all subsets of two or more final-state leaves in a deterministic order, including the full set. Repeated species stay distinct by named slot. Use `particles=` to choose a different pool, including reconstructed parents, and `sizes=` to restrict the subset sizes. Reject a pool containing both a parent and a descendant to prevent double-counting. [GlueX FSRoot analysis examples](https://halldweb1.jlab.org/wiki/index.php/FSRoot)
+
+**Approved mass ranges.** Use nominal kinematic bounds where meaningful. The lower bound is the sum of the selected masses. For a photon on a stationary proton, the upper bound is `√(mₚ² + 2mₚ Eγ,max) − Σm_complement`, including the recoil in the complement when it is outside the subset. Infer `Eγ,max` from the largest valid beam energy across the supplied samples or take an explicit `beam_energy_max=`. Where the topology cannot supply meaningful bounds, use a shared observed range and identify it as such. Allow manual mass limits and report underflow and overflow.
+
+### 12. GlueX Matplotlib style
+
+**Approved style entry point.** Ship an opt-in `.mplstyle` and use Matplotlib’s native style API, illustrated with `plt.style.context("gluex.plotting.gluex")`. Port the collaboration ROOT style’s 4:3 canvas, margins, lettering, histogram conventions, and Viridis palette. Compare a histogram and a 2D plot with the ROOT reference, including tick precision. Add a per-axis formatter if the comparison reveals a meaningful gap. [GlueX figure style guidelines](https://halldweb.jlab.org/wiki/index.php/Guidance_for_Presentations#Figure_Style_Guidelines), [Matplotlib style API](https://matplotlib.org/stable/api/style_api.html)
+
+**Approved opt-in logo helper.** Provide an explicit method to place the official GlueX Preliminary artwork inside a plot at a legible size. Choose a sensible inset position automatically and allow the caller to adjust it if the logo overlaps data or a legend. Use a transparent background by default and offer a white backing for contrast. Verify access to a suitable official asset for packaging. The sketch uses `gluex.plotting.add_preliminary_logo(ax, white_background=True)` for the white-backed variant. [GlueX guidance on Preliminary figures](https://halldweb.jlab.org/wiki/index.php/Guidance_for_Presentations#Figure_Style_Guidelines)
+
+### 13. Cut flow, weight accounting, and accidental subtraction
+
+**Approved cut-flow API.** `gluex.diagnostics.cut_flow()` takes an ordered sequence of `(label, dataset)` stages after the caller applies their cuts and weights. Each row reports the distinct source-entry count, combo count, signed `sumw`, and `sumw2` computed as the sum of squared combo weights. Preserve source-entry identities for downstream grouped resampling. Treat any event-grouped variance calculation as a separate diagnostic.
+
+**Approved accidental-subtraction API.** One opt-in `gluex.selection.subtract_accidentals()` operation returns a weighted dataset. Default to `AccidentalMethod.HYBRID`, which ranks by the lowest valid χ²/NDF and breaks ties by original combo index. `AccidentalMethod.SIDEBAND` applies the same RF weighting to all eligible combos without ranking. The caller chooses the reaction cuts and their order. Apply accidental factors multiplicatively to the input weights.
+
+**Hybrid grouping verified against the format.** Group by `(source entry, beam index, relative RF bucket)`. The reconstruction chooses an RF bunch for each final-state combo before pairing it with beam candidates from a window around that bunch. The writer stores the RF time per combo and indexes shared measured beam objects independently of RF. This allows a beam index to have different relative buckets across combos. The read-only scan of `tree_ksks__B4_M16_031057.root` found zero split buckets among 29,535 event/beam groups, 5,479 of which had multiple combos, across 22,079 entries and 36,222 combos. Keep the bucket in the key for the format's wider cases. [Final-state RF selection and beam matching](https://halldweb.jlab.org/doxygen/halld_recon/_d_source_comboer_8cc_source.html#l01826), [combo RF assignment](https://halldweb.jlab.org/doxygen/halld_recon/_d_particle_combo_creator_8cc_source.html#l00152), [ROOT writer](https://github.com/JeffersonLab/halld_recon/blob/master/src/libraries/ANALYSIS/DEventWriterROOT.cc#L2149-L2207)
+
+**Approved RF options.** Use the measured beam spacetime, measured combo RF time, target-center correction, and the run's bunch period. Skip buckets `−1` and `+1` by default. Expose the outer bucket limit and a signed list of excluded buckets so callers can keep the adjacent peaks or exclude selected inner or outer peaks. A four-bucket window on each side is the initial reference and must match the production coverage. Use factor `+1` for the prompt bucket and `−scale/N` for an included sideband bucket, with `N` the number of configured sideband buckets. Prefer the run- and beam-energy-dependent CCDB scale when available, with an explicit uncalibrated option. Record the selected buckets, period, and calibration source or unity fallback in the result's provenance. [GlueX RF timing and scale calculations](https://github.com/JeffersonLab/gluex_root_analysis/blob/master/libraries/DSelector/DAnalysisUtilities.cc#L664-L713), [existing `K_S K_S` implementation](https://github.com/denehoffman/gluex-ksks-analysis/blob/main/src/gluex_ksks/preparation/__init__.py#L213)
+
+### 14. PDG branching fractions and properties through pdg-rs
+
+**Approved quantity lookup.** Resolve exact PDG quantity identifiers pinned to an edition year using the official `PDGID/YYYY` syntax. The Python sketch uses `source.quantity("S012.1/2025")`. Open an explicit local or cached PDG snapshot once and reuse it for lookups. Return the identifier, edition, snapshot release, units, central value and uncertainty where defined, and the value kind, including fitted values, averages, limits, and ratios. Use pdg-rs to find identifiers and inspect related quantities. Keep downloads explicit and preserve the deterministic generation constants until the generation API gains an explicit PDG input. [PDG Identifier syntax](https://pdgapi.lbl.gov/doc/pdgidentifiers.html), [pdg-rs](https://github.com/denehoffman/pdg-rs)
+
+**Approved measurement references.** Enumerate measurements attached to an exact edition-qualified quantity. Expose a self-contained, serializable `.ref` on each value, carrying the snapshot identity, PDG quantity, measurement-row and value identifiers, and citation details such as the PDG publication label, title, and DOI or INSPIRE identifier when available. Include the value-column label and relevant Listings comment for identification. Use `source.measurement(ref)` to retrieve that exact value and verify the snapshot and identifiers. Measurement row keys are local to a database snapshot, and a single publication can supply multiple values. [PDG database schema](https://pdgapi.lbl.gov/doc/schema.html), [PDG measurement API](https://pdgapi.lbl.gov/doc/pdg.measurement.html)
+
+Use `K_S → π⁺π⁻` as the first end-to-end check. For two `K_S` decays, the visible fraction is `B²` and its propagated uncertainty uses one shared `B`. Cross sections corrected with the same branching fraction share a normalization uncertainty. [pdg-rs](https://github.com/denehoffman/pdg-rs), [official PDG data releases](https://pdg.lbl.gov/2026/api/index.html), [`K_S` listing](https://pdg.lbl.gov/2026/listings/rpp2026-list-K-zero-S.pdf), [`K_S K_S` constants](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/constants.py#L48)
+
+### 15. Run and calibration coverage report (deferred)
+
+Keep as a backlog candidate. Given a `RunSet` and named calibration paths, a report could show assignment changes, missing runs, polarization settings, and resolved REST contexts. A later comparison could show changes across selections or snapshots. The existing query and provenance interfaces provide the inputs. [Run queries](runs.md), [calibration queries](calibrations.md)
+
+### 16. Cross-section assembly with covariance
+
+**Approved first deliverable.** Add thin adapters from the GlueX luminosity result to `laddu.Luminosity` and from pinned, numerical PDG values to `laddu.Estimate`. Integrate luminosity over an explicit photon-energy window aligned to the computed bins and preserve its units and provenance. Use laddu’s native absolute-rate `CrossSection`, projection, and combination APIs for the calculation. Validate the adapters in a worked example against one known `K_S K_S` bin, including the bin-width and unit conventions. [Luminosity workflow](luminosity.md), [laddu cross sections](https://github.com/denehoffman/laddu/blob/main/docs/tutorials/cross-sections.md)
+
+**Approved covariance scope.** Propagate shared factors when their provenance identifies the same measurement, including a single `B` squared for two identical `K_S` decays. Bins corrected with that same `B` share its normalization uncertainty. The luminosity adapter propagates shared uncertainties across bins within one query. Correlations between separate luminosity results are explicit and caller-supplied in the first version.
+
+**Possible later extension.** Infer correlations between separate luminosity results from shared target-density assignments and reused fallback flux inputs. Validate the luminosity uncertainty conventions and verify a differential cross-section example before making that behavior automatic.
+
+### 17. Run-aware event generation and closure
+
+**Approved run plan.** Build an inspectable plan from calibrated per-run tagged flux in the requested photon-energy window. Record each run’s event count, beam-energy spectrum, reproducible seed, and flux provenance. Use the existing single-run generator to write one HDDM file per run. [Generation](generation.md), [luminosity workflow](luminosity.md)
+
+**Approved event allocation.** By default, apportion the requested total in proportion to the integrated tagged flux in the selected window, with deterministic rounding that preserves the total. Allow explicit per-run counts. Each run uses its own beam-energy spectrum in both cases.
+
+**Validation.** Check the run allocation and the sampled beam proposals against the input flux. Add a small closure example that generates a sample, applies a known toy acceptance, and verifies that the extraction recovers the input observable.
+
+### Proposed Python modules
+
+These are public namespaces for discussion. Existing event formats and generation already have Python entry points. The optional Matplotlib and momentous integrations can be Python layers on top of those APIs. [Current Python exports](../src/python/mod.rs)
+
+| Python namespace | Change | Responsibility |
+| --- | --- | --- |
+| `gluex.channels` | New | ReactionFilter specs, particle-slot labels, validation, and lowering to `laddu.Channel`. A Rust module would own the parser and topology conversion. |
+| `gluex.datasets` | New | Production paths and inventories. Keep file naming, discovery, and sample roles here. |
+| `gluex.io` | Extend | Analysis Tree and Thrown Tree inspection and readers, plus an AmpTools writer. |
+| `gluex.pwa` | New | GlueX model builders and convention reports. Document a regularization example using laddu’s generic penalties and proposed fit-result AIC/BIC. |
+| `gluex.moments` | New | Optional adapter from datasets and GlueX conventions to momentous. |
+| `gluex.amptools` and `gluex.pawian` | New | Config import and export. Both can reuse `gluex.io` for event files. |
+| `gluex.systematics` | New | Barlow comparisons and reusable systematic-variation results. |
+| `gluex.diagnostics` and `gluex.plotting` | New | Diagnostics covers cut flow and reusable calculations as needed. Plotting supplies one-call diagnostic plots and the opt-in Matplotlib style. |
+| `gluex.selection` | New | GlueX combination selection and RF accidental subtraction. |
+| `gluex.pdg` | New | Exact edition-qualified PDG quantities and snapshot-pinned measurement references through pdg-rs. |
+| `gx.workflows` | Extend | Expose the laddu luminosity adapter on the existing workflow result. Run and calibration coverage is deferred. |
+| `gluex.generation` | Extend | Inspectable flux-based run plans, single-run HDDM outputs, and a closure example. |
+
+### Python sketches
+
+The names and return shapes below are proposed. The examples assume that the caller has chosen their storage root and created or loaded the indicated datasets and fit results.
+
+**Parse a reaction, resolve inputs, and build a model.** The numeric reaction in this example is illustrative. The slot names show one possible convention that a real-tree fixture would need to validate.
+
+```python
+import gluex
+import laddu as ld
+
+reaction = gluex.channels.parse_reaction_filter(
+    "Reaction1 1_14__14_16_16\n"
+    "Reaction1:Flags B4_M16\n",
+    reaction=1,
+)
+channel = reaction.to_laddu()  # laddu.Channel
+
+production = gluex.datasets.Production(
+    root=production_root,
+    period=gluex.RunPeriod("2017-01"),
+    version=72,
+)
+paths = production.data(stem="tree_ksks__B4_M16", runs=[30279])
+schema = gluex.io.AnalysisTreeSchema.from_reaction(reaction)
+data = gluex.io.read_analysis_tree(paths, schema=schema)
+model = gluex.pwa.build_model(
+    channel,
+    daughters=("k_short_1", "k_short_2"),
+    recoil="proton",
+    waves=[
+        gluex.pwa.Wave(j=ld.J(0), m=ld.M(0), reflectivity=ld.Parity.POSITIVE),
+        gluex.pwa.Wave(j=ld.J(2), m=ld.M(0), reflectivity=ld.Parity.POSITIVE),
+    ],
+)
+```
+
+**Extract moments and check a fit variation.** The MC samples in this sketch use truth coordinates. `nominal` and `variation` each carry a central estimate and valid bootstrap fits keyed by draw ID.
+
+```python
+import momentous as mo
+
+data_sample = gluex.moments.event_sample(
+    data,
+    channel,
+    daughters=("k_short_1", "k_short_2"),
+    recoil="proton",
+)
+acceptance = mo.Acceptance(
+    gen_truth_sample,
+    acc_truth_sample,
+    basis=moment_basis,
+)
+moments = acceptance.extract(data_sample)
+comparison = gluex.systematics.barlow(
+    nominal,
+    variation,
+    uncertainty=gluex.systematics.BarlowUncertainty.from_paired_draws(
+        nominal_draws, variation_draws,
+    ),
+)
+```
+
+**Score a model after its unpenalized refit.** Use the proposed laddu API with the observation count for the fitted sample.
+
+```python
+aic = unpenalized_fit.aic
+bic = unpenalized_fit.bic(n_observations=n_events)
+```
+
+**Inspect and convert a legacy AmpTools config.**
+
+```python
+config = gluex.amptools.read_config(amptools_path)
+models = config.to_laddu()
+```
+
+**Retrieve a pinned branching fraction and an individual measurement.** Find the PDG identifier with pdg-rs. A `saved_measurement_ref` comes from the `.ref` of a value enumerated under an exact quantity, for example `source.measurements(pdgid="S012R1/2025")` for the related Listings quantity.
+
+```python
+source = gluex.pdg.open(pdg_snapshot)
+br = source.quantity("S012.1/2025")
+measurement = source.measurement(saved_measurement_ref)
+```
+
+**Connect GlueX normalization to a laddu fit.** The energy window matches the fitted sample and aligns with the luminosity bins. The two identical decays reuse the same branching-fraction estimate.
+
+```python
+exposure = lumi.to_laddu(energy_range=(8.2, 8.8))
+decay = br.to_laddu()
+visible = likelihood.cross_section(term_name, generated_mc, exposure, fit.values)
+parent = ld.CrossSection.combine([(visible, decay * decay)])
+```
+
+**Make quick diagnostic plots.** Apply the proposed GlueX style within the plot context.
+
+```python
+import matplotlib.pyplot as plt
+
+with plt.style.context("gluex.plotting.gluex"):
+    ax = gluex.plotting.plot_kinfit_quality(data, mc=acc, cut=5.0)
+    gluex.plotting.plot_mass_combinations(
+        data, reaction, particles=("k_short_1", "k_short_2", "proton"), sizes=(2,),
+    )
+```
+
+**Mark a preliminary figure explicitly.** The logo background is transparent by default.
+
+```python
+gluex.plotting.add_preliminary_logo(ax)
+```
+
+**Apply hybrid accidental subtraction and report the cut flow.** The RF configuration overrides the default outer limit and additionally skips bucket `+3`.
+
+```python
+weighted = gluex.selection.subtract_accidentals(
+    quality_selected,
+    rf=gluex.selection.RFConfig(max_side_bucket=3, skip_buckets=(-1, 1, 3)),
+)
+flow = gluex.diagnostics.cut_flow([
+    ("input", data),
+    ("kinfit", quality_selected),
+    ("hybrid RF", weighted),
+])
+```
+
+**Plan and generate a multi-run HDDM sample.** The input flux spectra already cover the requested photon-energy window.
+
+```python
+plan = gluex.generation.RunPlan.from_flux(per_run_flux, events=100_000, seed=42)
+outputs = plan.run(config, output_dir=output_dir)
+```
+
+## Fix candidates by impact and difficulty
+
+**Impact** reflects the likely consequence if the triggering input occurs. High can affect scientific results, crash a read, or damage output. Medium affects compatibility, scaling, or handling of invalid inputs. Low covers documentation.
+
+**Difficulty** describes the likely validation scope. Small is a localized change with a focused check. Medium needs format fixtures or a workflow contract check. Large needs backend changes or agreement on a scientific procedure. Ratings are provisional.
+
+### High impact
+
+| Difficulty | Area | Finding from source inspection | Proposed check and fix |
+| --- | --- | --- | --- |
+| Medium | `gluex.io` | **Failed output can be published.** The Pawian sink truncates the destination in `begin`, and FSRoot creates its final path before writing and closing. The direct HDDM sink opens its output eagerly. | **Approved.** Stage each file beside its destination within the sink and publish it only after successful finalization, following standalone HDDM generation. Clean up staging on failure. Verify that a late error preserves an existing destination and leaves a new destination absent. Apply the guarantee per file, including distributed rank outputs. Completed files from other ranks may remain when a rank fails. [Pawian sink](../src/io.rs#L618), [FSRoot sink](../src/io.rs#L779), [direct HDDM sink](../src/generation.rs#L341), [standalone HDDM generation](../src/generation.rs#L120) |
+| Large | `gluex.io` | **ROOT readers assume equal branch lengths.** AmpTools treats `NumFinalState` as its row count, while FSRoot uses the tree entry count. Both index their decoded columns directly. AmpTools checks final-state vector sizes inside the particle loop, so zero-particle entries skip the check. | **Approved.** Read the consumed branches in lockstep while assembling batches, checking early exhaustion and extra entries against the tree count. Validate all AmpTools final-state arrays against each row’s declared count, including zero. Fail malformed reads with the file, tree, branch, expected and observed counts, and first affected entry where known. A fully absent optional weight branch still gives unit weights. Verify shorter and longer branches, jagged array sizes, and bounded reads on representative files, including distributed partitioning. [AmpTools reader](../src/io.rs#L166), [FSRoot reader](../src/io.rs#L333) |
+| Medium | `gluex.lumi` | **Luminosity joins tagger tables by row position.** The energy readers discard the identifier. Equal row counts can conceal mismatched IDs. | **Approved.** Join the tables during calibration loading after resolving per-run overrides. Cache one validated record per detector channel with its flux, uncertainty, and energy range. Match the unique TAGM `column` and TAGH `counter` values within each detector. Fail validation on duplicate or unmatched IDs with the run, table names, and offending IDs. Verify that permuting either table preserves the combined and detector-specific flux. The detector contents should add to the combined contents, and their errors should reproduce the combined error in quadrature. Use run 31057 as a regression case for the zero TAGH contribution in 8.2–8.8 GeV. [Reference comparison](#tagger-flux-reference-comparison), [energy-range reader](../src/lumi.rs#L617) |
+| Medium | `gx.workflows` and `gluex.lumi` | **A polarized luminosity request can substitute for an ineligible run.** The coherent-beam predicate filters rows from the RCDB converter lookup. A filtered run then arrives at the missing-input path, where an explicit fallback can supply a different run’s histogram. | Track predicate exclusions independently of runs with missing inputs. Exercise a known noncoherent run plus a valid coherent fallback and settle the reporting contract for strict, report, and fallback policies. [Flux input selection](../src/lumi.rs#L341), [fallback application](../src/workflows.rs#L205) |
+| Large | `gx.workflows` and `gluex.lumi` | **Aggregate luminosity treats shared uncertainties as independent.** gluex-rs converts flux with each run’s density and then includes the density error in the same quadrature sum as independent flux errors. This understates the uncertainty from a density assignment shared across runs. Reusing a fallback histogram also reuses its uncertainties. | **Approved first deliverable.** Correct the existing luminosity histogram errors and propagate the same shared terms through window integration in the planned `lumi.to_laddu(energy_range=...)` adapter. Retain density assignment and flux source identities internally. Sum shifts from one assignment across runs and, for integration, across bins before combining independent terms in quadrature. Validate the convention for distinct assignments and repeated fallback inputs. Check a two-density central value, a shared-assignment error over multiple bins, and a reused fallback. A public per-source uncertainty view is a possible extension. [Per-run uncertainty](../src/lumi.rs#L768), [fallback application](../src/workflows.rs#L205), [histogram aggregation](../src/workflows.rs#L338) |
+
+### Medium impact
+
+| Difficulty | Area | Finding from source inspection | Proposed check and fix |
+| --- | --- | --- | --- |
+| Small | `gluex.io` | **Pawian accepts some nonfinite momentum inputs.** The initial-state check validates total energy, but `NaN` in a spatial component can make an ordered comparison false. The reader also parses arbitrary floating-point weights. | Validate finiteness at the field level and test `NaN` and infinities in each momentum component and in weights. Continue to support finite signed weights for subtraction workflows. [Pawian reader](../src/io.rs#L468) |
+| Medium | `gluex.io` | **Pawian reads the whole file even when asked for small batches.** It materializes the token stream and all events, and the shared helper eagerly constructs every batch. | Parse records incrementally and defer errors until the affected batch. Verify bounded memory and preserve row order, signed weights, and error context. [Pawian source](../src/io.rs#L468), [batch helper](../src/io.rs#L70) |
+| Medium | `gluex.io` | **FSRoot derives invariant branches with an unclear indexing convention.** The current sink writes `s12` from the beam and first final-state vector, then `s23` from the first two final-state vectors. Its hard requirement for two final-state vectors is tied to these branch calculations. | Compare both branch definitions against a trusted downstream format fixture before changing them. Add assertions for the actual invariant values, then decide how to handle arbitrary final states and existing consumers of the branch names. [FSRoot sink](../src/io.rs#L746), [current round-trip test](../python/tests/test_io.py#L49), [GlueX FSRoot overview](https://halldweb1.jlab.org/wiki/index.php/FSRoot) |
+| Large | `gluex.io` | **The FSRoot sink buffers rows.** Chunk sizing bounds the batches delivered to the sink, which retains the rows until it writes the ROOT file. | Measure peak memory and evaluate incremental FSRoot writing. Check distributed output and document the resulting memory guarantees. The separate lockstep ROOT reader fix covers incremental reading. [Event I/O guide](format-io.md) |
+
+### Low impact
+
+| Difficulty | Area | Finding from source inspection | Proposed check and fix |
+| --- | --- | --- | --- |
+| Small | I/O documentation | **The I/O guide names laddu 0.28.** The checked-in Rust lockfile resolves 0.30.0 and Python requires 0.30.x. | Refresh the version reference alongside a check of the distributed I/O example against the supported release. [I/O guide](format-io.md#L33), [Rust lockfile](../Cargo.lock#L2050), [Python dependency](../pyproject.toml#L25) |
+
+### Tagger flux reference comparison
+
+Ran the pinned `plot_flux_ccdb.py` calculation with ROOT 6.40 and the same local CCDB payloads and RCDB converter values passed to gluex-rs for run 31057 and for runs 30279 and 31057 together. The comparison supplied the library’s resolved calibration contexts to the script’s database adapters. It tested the ordinary midpoint histogram over 8.2–8.8 GeV in 60 bins. [Pinned reference script](https://github.com/JeffersonLab/hd_utilities/blob/77f8fdae7732336c96993abc4ee5126930fdaaca/psflux/plot_flux_ccdb.py)
+
+- **Combined tagged flux agrees for ordered tables.** Bin contents and errors matched exactly for run 31057 and to floating-point roundoff for both runs together. Single-run luminosity agreed up to the script’s rounded Avogadro constant.
+- **Both implementations rely on row order.** The pinned script uses `zip()` for both detectors and silently truncates an unmatched tail. Rust requires equal row counts and pairs by position. The inspected default-variation assignments in the local snapshot had complete, consistently ordered IDs. In a controlled test, reversing only the TAGM flux rows for run 31057 changed the pinned script’s integrated combined flux by 3.52%. Matching those rows by `column` restored the original histogram exactly. [Reference TAGM and TAGH loops](https://github.com/JeffersonLab/hd_utilities/blob/77f8fdae7732336c96993abc4ee5126930fdaaca/psflux/plot_flux_ccdb.py#L431-L513), [Rust pairing](../src/lumi.rs#L685)
+- **The pinned script mixes detectors in its energy histograms.** It copies the running combined bin content and error into `tagmE_flux` and `taghE_flux`. For run 31057, the pinned script reported about 1.049 billion TAGH photons in the test window. Both gluex-rs and the corrected script report zero. Their detector-specific fills use each detector’s current channel contribution. Use the combined tagged-flux histogram for the normalization check. [Reference histogram updates](https://github.com/JeffersonLab/hd_utilities/blob/77f8fdae7732336c96993abc4ee5126930fdaaca/psflux/plot_flux_ccdb.py#L455-L513), [Rust detector fills](../src/lumi.rs#L726)
+- **The pinned script applies the last run’s density to the summed flux.** gluex-rs already converts flux to luminosity per run. For a real mixed-density check with runs 30279 and 40856, the pinned script gave 0.308809730 pb⁻¹ and the corrected script gave 0.309474967 pb⁻¹, matching the sum of the two runs processed separately. With one shared density assignment, the central values agree and the Rust quadrature sum understates the shared density contribution to the error. [Reference density calculation](https://github.com/JeffersonLab/hd_utilities/blob/77f8fdae7732336c96993abc4ee5126930fdaaca/psflux/plot_flux_ccdb.py#L515-L547), [Rust per-run conversion](../src/lumi.rs#L768), [Rust uncertainty aggregation](../src/workflows.rs#L338)
+- **The Phase-I comparison isolates the density effect.** With the calibration cutoff fixed at 2025-12-15 23:59:59 and 60 bins over 8.2–8.8 GeV, all 338 approved 2017-01 runs used 71.53 mg/cm³, and all 542 approved 2018-01 runs and 496 approved 2018-08 runs used 70.92 mg/cm³. Each period’s central value agreed before and after. Pooling all 1,376 runs in one invocation gave 124.721509 pb⁻¹ from the pinned script and 124.907427 pb⁻¹ from the corrected script. The corrected spectrum agrees bin by bin with the sum of the three periods computed separately.
+- **Calibration selection affects comparisons.** The reference script uses analysis-launch-dependent energy contexts and separate endpoint-correction switches for TAGM and TAGH. gluex-rs uses the selected REST context and its recorded period override. The reference script also defaults missing or invalid livetime to unity, while gluex-rs uses its missing-input policy. Keep assignment selection and luminosity covariance decisions independent of the tagger-ID fix. [Reference calibration selection](https://github.com/JeffersonLab/hd_utilities/blob/77f8fdae7732336c96993abc4ee5126930fdaaca/psflux/plot_flux_ccdb.py#L55-L143), [Rust calibration selection](../src/lumi.rs#L387)
+
+### Next review decision
+
+Decide how `.polarized()` should handle a mixed `RunSet`. One option treats it as a filter and lists known ineligible runs in `result.report.excluded_runs`. The other treats it as a requirement on the entire input and returns an eligibility error for a known ineligible run. In both designs, track unknown polarization separately from a failed predicate and consider a fallback only once the requested run is known to be eligible.
