@@ -13,7 +13,7 @@ use crate::generation::{
     config::{GenerationConfig, validate_hddm_species},
     generate,
 };
-use crate::lumi::RESTVersionSelection;
+use crate::lumi::{LuminosityError, RESTVersionSelection};
 use crate::{GlueX, ReconstructionSelection, RunSelection, SourceConfig};
 use clap::{
     Args, CommandFactory, Parser, Subcommand,
@@ -564,31 +564,26 @@ fn run_flux(args: FluxArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     let edges = uniform_edges(bins, min_edge, max_edge);
     let gx = GlueX::open(SourceConfig::sqlite(rcdb), SourceConfig::sqlite(ccdb))?;
-    let reconstruction = ReconstructionSelection::periods(run_selection);
-    let mut histograms = None;
-    for period in reconstruction_periods(&reconstruction) {
+    let mut selected_runs = Vec::new();
+    for &period in run_selection.keys() {
         let runs = gx.runs(RunSelection::period(period))?.collect()?;
-        let result = gx
-            .workflows()
-            .luminosity(&runs, reconstruction.clone(), edges.iter().copied())
-            .with_coherent_peak(coherent_peak)
-            .with_polarized(polarized)
-            .collect()?;
-        if let Some(combined) = &mut histograms {
-            crate::workflows::add_histograms(combined, result.histograms())?;
-        } else {
-            histograms = Some(result.histograms().clone());
+        if runs.numbers().is_empty() {
+            return Err(LuminosityError::EmptyRunSelection.into());
         }
+        selected_runs.extend_from_slice(runs.numbers());
     }
-    let histograms = histograms.expect("run selection was validated as non-empty");
+    let runs = gx.runs(RunSelection::runs(selected_runs))?.collect()?;
+    let result = gx
+        .workflows()
+        .luminosity(
+            &runs,
+            ReconstructionSelection::periods(run_selection),
+            edges,
+        )
+        .with_coherent_peak(coherent_peak)
+        .with_polarized(polarized)
+        .collect()?;
 
-    to_writer_pretty(std::io::stdout(), &histograms)?;
+    to_writer_pretty(std::io::stdout(), result.histograms())?;
     Ok(())
-}
-
-fn reconstruction_periods(selection: &ReconstructionSelection) -> Vec<RunPeriod> {
-    match selection {
-        ReconstructionSelection::Latest => RunPeriod::iter().collect(),
-        ReconstructionSelection::Periods(periods) => periods.keys().copied().collect(),
-    }
 }

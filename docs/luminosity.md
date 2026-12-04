@@ -43,6 +43,23 @@ The `/ANALYSIS/beam_asymmetry/coherent_energy` table is intentionally not used b
 
 Calling `.polarized()` applies the RCDB coherent-beam predicate and the converter-dependent inputs required by the calculation. Runs rejected by that constraint remain visible in the report.
 
+## Luminosity uncertainties
+
+The `tagged_luminosity` histogram includes the tagged counting error and the
+CCDB target-density uncertainty. Runs using the same `/TARGET/density`
+assignment share one density uncertainty across their energy bins. The
+calculation adds their luminosity shifts before adding distinct assignments
+and counting errors in quadrature. Distinct assignments are treated as
+independent because CCDB supplies no cross-assignment covariance.
+
+The workflow result exposes `counting_errors` per energy bin and
+`target_density_shifts` per assignment and energy bin, both in inverse
+picobarns. Joint fits can use these shifts to preserve correlations across
+bins, including when the same assignment appears in multiple results from the
+same CCDB source. The pair-spectrometer acceptance, converter thickness, and
+livetime corrections enter at their nominal values. An absolute photon-flux
+scale systematic requires an external calibration or analysis input.
+
 ## Missing data and provenance
 
 The result separates selected, used, and excluded runs. Provenance records both database sources, requested and resolved reconstruction contexts, calibration cutoff, procedure version, scientific references, assumptions, and known validation gaps. Persist it beside derived histograms when reproducibility matters.
