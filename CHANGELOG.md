@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.3](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.3.2...gluex-rs-v0.3.3) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ci:** Update Ruff and Ty checks ([53346dc](https://github.com/denehoffman/gluex-rs/commit/53346dc0c8e861a6c784eec00bd0a406eaf5c510))
+* **luminosity:** Preserve shared target-density uncertainty ([c17f4fa](https://github.com/denehoffman/gluex-rs/commit/c17f4fa0f3fb4951f6e3358b25b40b6eec368c5c))
+* **luminosity:** Shorten workflow collection ([41abac5](https://github.com/denehoffman/gluex-rs/commit/41abac5829326fc259dc17a6d3d8ba773ac2ba9a))
+
 ## [0.3.2](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.3.1...gluex-rs-v0.3.2) (2026-11-08)
 
 
