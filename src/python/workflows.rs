@@ -65,6 +65,7 @@ impl PyLuminosityQuery {
         Self(self.0.with_coherent_peak(enabled))
     }
 
+    /// Select runs with a known coherent beam and report noncoherent exclusions.
     #[pyo3(signature = (*, enabled=true))]
     fn polarized(&self, enabled: bool) -> Self {
         Self(self.0.with_polarized(enabled))

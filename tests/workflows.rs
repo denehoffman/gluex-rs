@@ -755,6 +755,152 @@ fn explicit_luminosity_fallback_is_applied_and_reported() {
     assert_eq!(result.provenance().missing_policy().as_str(), "fallback");
 }
 
+fn polarized_luminosity_fixture() -> (GlueX, fixtures::TestDatabase, fixtures::TestDatabase) {
+    let rcdb = fixtures::rcdb();
+    let ccdb = fixtures::ccdb();
+    rusqlite::Connection::open(rcdb.path())
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO condition_types (id, name, value_type)
+             VALUES (100, 'polarization_angle', 'float');
+             INSERT INTO runs (number) VALUES (50686), (50690), (50691);
+             INSERT INTO conditions
+                 (id, text_value, int_value, float_value, bool_value, run_number, condition_type_id)
+             VALUES
+                 (1001, '', 0, -1, 0, 10204, 100),
+                 (1002, '', 0, 0, 0, 50685, 100),
+                 (1003, '', 0, 90, 0, 50686, 100),
+                 (1004, 'Be 75um', 0, 0, 0, 50686, 33),
+                 (1005, '', 0, 45, 0, 50690, 100),
+                 (1006, 'Be 75um', 0, 0, 0, 50691, 33),
+                 (1007, '', 0, -1, 0, 50697, 100);",
+        )
+        .unwrap();
+    let gx = GlueX::open(
+        SourceConfig::sqlite(rcdb.path()),
+        SourceConfig::sqlite(ccdb.path()),
+    )
+    .unwrap();
+    (gx, rcdb, ccdb)
+}
+
+#[test]
+fn polarized_luminosity_filters_noncoherent_runs_under_every_policy() {
+    let (gx, _rcdb, _ccdb) = polarized_luminosity_fixture();
+    let runs = gx
+        .runs(RunSelection::runs([10_204, 50_685, 50_697]))
+        .unwrap()
+        .collect()
+        .unwrap();
+    let workflows = gx.workflows();
+    let query = workflows
+        .luminosity(&runs, reconstruction(), [8.0, 8.5, 9.0])
+        .with_polarized(true);
+    for request in [
+        query.clone(),
+        query.report_missing(),
+        query.fallback_to(50_686),
+    ] {
+        let result = request.collect().unwrap();
+        assert_eq!(result.report().selected_runs(), &[10_204, 50_685, 50_697]);
+        assert_eq!(result.report().used_runs(), &[50_685]);
+        assert_eq!(result.report().excluded_runs().len(), 2);
+        for ((run, reason), expected) in
+            result.report().excluded_runs().iter().zip([10_204, 50_697])
+        {
+            assert_eq!(*run, expected);
+            assert!(reason.contains("noncoherent beam"), "{reason}");
+        }
+        assert_eq!(result.report().substitutions(), []);
+        assert!(result.report().complete());
+        assert_relative_eq!(result.histograms().tagged_flux.counts()[1], TAGGED_FLUX);
+    }
+
+    let filtered = gx
+        .runs(RunSelection::runs([10_204]))
+        .unwrap()
+        .collect()
+        .unwrap();
+    let result = workflows
+        .luminosity(&filtered, reconstruction(), [8.0, 9.0])
+        .with_polarized(true)
+        .fallback_to(50_691)
+        .collect()
+        .unwrap();
+    assert_eq!(result.report().used_runs(), &[] as &[gluex_rs::RunNumber]);
+    assert_eq!(result.report().excluded_runs()[0].0, 10_204);
+    assert_eq!(result.report().substitutions(), []);
+    assert!(result.provenance().resolved_reconstruction().is_empty());
+    assert_abs_diff_eq!(result.histograms().tagged_flux.counts()[0], 0.0);
+}
+
+#[test]
+fn polarized_luminosity_reports_missing_angles_separately() {
+    let (gx, _rcdb, _ccdb) = polarized_luminosity_fixture();
+    let runs = gx
+        .runs(RunSelection::runs([50_685, 50_691, 50_697]))
+        .unwrap()
+        .collect()
+        .unwrap();
+    let query = gx
+        .workflows()
+        .luminosity(&runs, reconstruction(), [8.0, 8.5, 9.0])
+        .with_polarized(true);
+    for request in [query.clone(), query.fallback_to(50_686)] {
+        let error = request.collect().unwrap_err().to_string();
+        assert!(error.contains("polarization_angle"), "{error}");
+        assert!(error.contains("50691"), "{error}");
+    }
+    let report = query.report_missing().collect().unwrap();
+    let excluded = report.report().excluded_runs();
+    assert_eq!(report.report().used_runs(), &[50_685]);
+    assert_eq!(excluded.len(), 2);
+    assert_eq!(excluded[0].0, 50_691);
+    assert!(excluded[0].1.contains("polarization_angle"));
+    assert_eq!(excluded[1].0, 50_697);
+    assert!(excluded[1].1.contains("noncoherent beam"));
+}
+
+#[test]
+fn polarized_luminosity_requires_coherent_runs_on_both_sides_of_a_fallback() {
+    let (gx, _rcdb, _ccdb) = polarized_luminosity_fixture();
+    let runs = gx
+        .runs(RunSelection::runs([50_685, 50_690, 50_697]))
+        .unwrap()
+        .collect()
+        .unwrap();
+    let query = gx
+        .workflows()
+        .luminosity(&runs, reconstruction(), [8.0, 8.5, 9.0])
+        .with_polarized(true);
+    let error = query.collect().unwrap_err().to_string();
+    assert!(error.contains("polarimeter converter"), "{error}");
+    assert!(error.contains("50690"), "{error}");
+
+    let result = query.fallback_to(50_686).collect().unwrap();
+    assert_eq!(result.report().used_runs(), &[50_685, 50_690]);
+    assert_eq!(result.report().substitutions(), &[(50_690, 50_686)]);
+    assert_eq!(result.report().excluded_runs().len(), 1);
+    assert_eq!(result.report().excluded_runs()[0].0, 50_697);
+    assert_relative_eq!(
+        result.histograms().tagged_flux.counts()[1],
+        2.0 * TAGGED_FLUX
+    );
+
+    for (fallback, reason) in [
+        (50_697, "fallback run is noncoherent"),
+        (50_691, "polarization_angle"),
+    ] {
+        let error = query
+            .fallback_to(fallback)
+            .collect()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains(&fallback.to_string()), "{error}");
+    }
+}
+
 #[test]
 fn workflow_cancellation_and_cache_controls_leave_the_session_reusable() {
     let rcdb = fixtures::rcdb();

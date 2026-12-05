@@ -43,7 +43,9 @@ The `/ANALYSIS/beam_asymmetry/coherent_energy` table is intentionally not used b
 
 ## Polarized runs
 
-Calling `.polarized()` applies the RCDB coherent-beam predicate and the converter-dependent inputs required by the calculation. Runs rejected by that constraint remain visible in the report.
+Calling `.polarized()` selects runs with a nonnegative RCDB `polarization_angle`. Known noncoherent runs appear in `result.report.excluded_runs` under every missing-data policy. If the angle is unavailable, `.report_missing()` records a separate reason for exclusion. Strict and fallback requests raise an error for an unavailable angle.
+
+A polarized fallback can supply missing luminosity inputs only when both the selected run and the fallback run have a known coherent beam.
 
 ## Luminosity uncertainties
 
