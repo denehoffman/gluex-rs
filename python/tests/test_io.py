@@ -128,3 +128,28 @@ def test_pawian_rejects_inconsistent_initial_state(tmp_path):
     data = gluex.io.read_pawian(path, particles=1)
     with pytest.raises(Exception, match="inconsistent with a z-axis photon"):
         len(data)
+
+
+def test_pawian_streams_split_records_and_defers_errors(tmp_path):
+    source = tmp_path / "events.dat"
+    valid = "-1.5 0\n0 1 1.93827208816 2.5 0 0 2\t2.93827208816"
+    source.write_text(f"{valid}\n1.0 0")
+    data = gluex.io.read_pawian(source, particles=1, weights=True, cache="streaming")
+
+    with data.batches(chunk_size=1) as stream:
+        batches = iter(stream)
+        np.testing.assert_array_equal(next(batches).weights, [-1.5])
+        np.testing.assert_array_equal(next(batches).weights, [2.5])
+        with pytest.raises(
+            laddu.LadduError,
+            match=r"events\.dat: event 2: Pawian file has an incomplete event, expected 5 fields, found 2",
+        ):
+            next(batches)
+
+    source.write_text(valid)
+    output = tmp_path / "copy.dat"
+    pawian = gluex.io.pawian_format(particles=1, weights=True)
+    result = laddu.io.convert(source, output, reader=pawian, writer=pawian, chunk_size=1)
+    assert result.events == 2
+    restored = pawian.read(output, cache="streaming")
+    np.testing.assert_array_equal(restored.weights(), [-1.5, 2.5])
