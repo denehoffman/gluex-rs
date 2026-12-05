@@ -1,3 +1,4 @@
+mod analysis_tree;
 mod calibrations;
 mod ccdb;
 mod core;

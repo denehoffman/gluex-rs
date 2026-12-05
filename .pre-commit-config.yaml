@@ -18,12 +18,12 @@ repos:
         pass_filenames: false
       - id: maturin-gluex-rs-py
         name: maturin build gluex-rs-py
-        entry: uvx maturin develop --uv --generate-stubs
+        entry: uvx maturin develop --uv --generate-stubs --extras root-io,tests
         language: system
         pass_filenames: false
       - id: ruff
         name: ruff
-        entry: uvx ruff@0.17.6 check .yamloom.py python
+        entry: uvx ruff@0.17.6 check .yamloom.py python src/python/analysis_root.py
         language: system
         pass_filenames: false
       - id: ty
