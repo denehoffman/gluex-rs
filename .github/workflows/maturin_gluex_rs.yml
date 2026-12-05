@@ -34,8 +34,8 @@ jobs:
           echo PATH=$PATH >> $GITHUB_ENV
           uvx maturin develop --uv --generate-stubs
       - run: uv pip install pytest
-      - run: uvx ruff check .yamloom.py python
-      - run: uvx ty check python/tests
+      - run: uvx ruff@0.17.6 check .yamloom.py python
+      - run: uvx ty@1.2.0 check python/tests
       - run: uv run pytest python/tests
   linux:
     name: Build Linux Wheels
