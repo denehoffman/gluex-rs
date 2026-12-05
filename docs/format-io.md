@@ -32,7 +32,9 @@ FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momen
 
 FSRoot export writes the beam four-vector, one or more final-state four-vectors, and the weight. In FSRoot, calculate squared invariant masses from the four-vectors using expressions like `MASS2(1,2)` for the first two final-state particles.
 
-The FSRoot writer streams batches to a temporary file beside the destination. Set `chunk_size=` on `write_fsroot()` or `fsroot_sink()` to control the number of events passed in each batch. Each writer processes one batch at a time, and oxyroot retains basket buffers and metadata. Each destination file is replaced atomically after its tree has been finalized.
+The FSRoot writer processes one batch at a time, and oxyroot retains basket buffers and metadata. Set `chunk_size=` on `write_fsroot()` or `fsroot_sink()` to control the number of events passed in each batch.
+
+The FSRoot, Pawian, and HDDM sinks write to temporary files beside their destinations and publish each file atomically after finalization. On failure or cancellation, the sink discards the temporary file and leaves the destination as it was.
 
 Pawian accepts finite signed weights. For a nonfinite weight or four-momentum component, the reader reports the file, zero-based event index, and field. Momentum errors also name the final-state slot.
 
@@ -143,4 +145,4 @@ if execution.rank == 0:
 mpiexec -n 2 python convert_events.py
 ```
 
-`output="auto"` writes one file per rank. With `output="single"`, rank zero receives a stream of batches and writes one file. The gluex-rs readers use laddu's generic row or contiguous partitioning, which scans the input on each rank. AmpTools and FSRoot sources load a complete file per traversal.
+`output="auto"` writes one file per rank. If a rank fails, files already completed by other ranks may remain. With `output="single"`, rank zero receives a stream of batches and writes one file. The gluex-rs readers use laddu's generic row or contiguous partitioning, which scans the input on each rank. AmpTools and FSRoot sources load a complete file per traversal.

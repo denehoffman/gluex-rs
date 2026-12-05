@@ -8,6 +8,7 @@ from typing import cast
 
 import laddu
 import numpy as np
+import pytest
 from gluex import generation
 
 
@@ -198,6 +199,15 @@ def test_python_generation_config_runs_directly(tmp_path: Path) -> None:
     assert report['produced'] == 5
     assert report['seed'] == 1234
 
+    original = output.read_bytes()
+    with pytest.raises(RuntimeError, match='already exists'):
+        config.run(output, events=5, run_number=90_001, seed=1234)
+    assert output.read_bytes() == original
+
+    config.run(output, events=5, run_number=90_001, seed=1234, force=True)
+    assert output.read_bytes() != original
+    assert list(tmp_path.iterdir()) == [output]
+
 
 def test_generation_writer_consumes_laddu_dataset(tmp_path: Path) -> None:
     config = generation.GlueXHddmConfig(
@@ -215,3 +225,18 @@ def test_generation_writer_consumes_laddu_dataset(tmp_path: Path) -> None:
     assert result.events == len(_dataset())
     assert result.paths == [output]
     assert output.stat().st_size > 0
+
+
+@pytest.mark.parametrize('existing', [False, True])
+def test_hddm_late_failure_leaves_destination_untouched(tmp_path: Path, *, existing: bool) -> None:
+    output = tmp_path / 'events.hddm'
+    if existing:
+        output.write_bytes(b'existing output')
+    config = generation.GlueXHddmConfig(_channel(), first_event_number=2**31 - 2)
+
+    with pytest.raises(RuntimeError, match='HDDM event number overflowed i32'):
+        generation.GlueXHddmWriter(config).write(_dataset(), output, chunk_size=1)
+
+    assert list(tmp_path.iterdir()) == ([output] if existing else [])
+    if existing:
+        assert output.read_bytes() == b'existing output'

@@ -1,8 +1,17 @@
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use crate::core::{Particle as GlueXParticle, RunNumber};
+use crate::{
+    core::{Particle as GlueXParticle, RunNumber},
+    io::{sink_error, stage_output},
+};
 use fastrand::Rng;
-use hddm::HddmFileWriter;
+use hddm::{HddmWrite, HddmWriter};
 use laddu::{
     LadduDataError,
     data::{Name, RealVec4, io::EventSink},
@@ -15,6 +24,7 @@ use laddu::{
         MemoryBudget, Schema, UnweightedConfig, WritePlan,
     },
 };
+use tempfile::{NamedTempFile, TempPath};
 use thiserror::Error;
 
 use crate::generation::hddm_s::{
@@ -119,19 +129,9 @@ pub fn generate(
     let temporary = tempfile::Builder::new()
         .prefix(".gluex-gen-")
         .suffix(".hddm.tmp")
-        .tempfile_in(parent)?
-        .into_temp_path();
-    let mut sink = HddmSink::new(&temporary, hddm_config)?;
-    let report = generator.generate_unweighted_to(generation, evaluator.as_ref(), &mut sink)?;
-    drop(sink);
-    if options.force {
-        temporary.persist(output).map_err(|error| error.error)?;
-    } else {
-        temporary
-            .persist_noclobber(output)
-            .map_err(|error| error.error)?;
-    }
-    Ok(report)
+        .tempfile_in(parent)?;
+    let mut sink = HddmSink::with_staging(output, hddm_config, temporary, options.force);
+    Ok(generator.generate_unweighted_to(generation, evaluator.as_ref(), &mut sink)?)
 }
 
 /// A result type for `GlueX` Monte Carlo generators.
@@ -323,13 +323,22 @@ impl GlueXHddmConfig {
 
 /// A sink for writing `GlueX` HDDM files.
 pub struct HddmSink {
+    path: PathBuf,
+    replace: bool,
     config: GlueXHddmConfig,
     beam: (usize, GlueXParticle),
     target: (usize, GlueXParticle),
     final_state: Vec<(usize, GlueXParticle)>,
-    writer: HddmFileWriter,
+    staging: Option<NamedTempFile>,
+    writing: Option<HddmOutput>,
     next_event_number: i32,
     rng: Rng,
+}
+
+struct HddmOutput {
+    writer: HddmWriter<BufWriter<File>>,
+    temporary: TempPath,
+    schema: Arc<Schema>,
 }
 
 impl HddmSink {
@@ -337,55 +346,42 @@ impl HddmSink {
     ///
     /// # Errors
     ///
-    /// Returns an error when the output file cannot be created.
+    /// Returns an error when a staging file cannot be created beside the output.
     pub fn new(path: impl AsRef<Path>, config: GlueXHddmConfig) -> LadduDataResult<Self> {
-        Ok(Self {
+        let path = path.as_ref();
+        let staging = stage_output(path, ".gluex-hddm-").map_err(sink_error)?;
+        Ok(Self::with_staging(path, config, staging, true))
+    }
+
+    fn with_staging(
+        path: &Path,
+        config: GlueXHddmConfig,
+        staging: NamedTempFile,
+        replace: bool,
+    ) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            replace,
             beam: (0, GlueXParticle::default()),
             target: (1, GlueXParticle::default()),
             final_state: Vec::new(),
-            writer: hddm_s::create(path).map_err(|e| LadduDataError::Sink(e.to_string()))?, // append mode and errors
+            staging: Some(staging),
+            writing: None,
             next_event_number: config.first_event_number,
             rng: Rng::with_seed(config.random_seed),
             config,
-        })
-    }
-}
-
-impl EventSink for HddmSink {
-    fn begin(&mut self, schema: Arc<Schema>, _plan: WritePlan) -> LadduDataResult<()> {
-        let p4_names = schema.p4s();
-        if !p4_names.contains(&self.config.beam_label) {
-            return Err(LadduDataError::Schema(format!(
-                "No particle labeled \"{}\" was found in the generator schema!",
-                self.config.beam_label
-            )));
         }
-        if !p4_names.contains(&self.config.target_label) {
-            return Err(LadduDataError::Schema(format!(
-                "No particle labeled \"{}\" was found in the generator schema!",
-                self.config.target_label
-            )));
-        }
-        for (i, p4_name) in p4_names.iter().enumerate() {
-            let properties = self.config.particles.get(p4_name).copied().ok_or_else(|| {
-                LadduDataError::Schema(format!(
-                    "No GlueX particle mapping was configured for {p4_name:?}"
-                ))
-            })?;
-            let index_particle = (i, properties);
-            if *p4_name == self.config.beam_label {
-                self.beam = index_particle;
-            } else if *p4_name == self.config.target_label {
-                self.target = index_particle;
-            } else {
-                self.final_state.push(index_particle);
-            }
-        }
-        Ok(())
     }
 
     #[allow(clippy::cast_possible_truncation)]
-    fn write_batch(&mut self, batch: &EventBatch) -> LadduDataResult<()> {
+    fn write_events(&mut self, batch: &EventBatch) -> LadduDataResult<()> {
+        let writing = self
+            .writing
+            .as_mut()
+            .ok_or_else(|| sink_error("HDDM sink has not begun"))?;
+        if writing.schema.as_ref() != batch.schema().as_ref() {
+            return Err(sink_error("HDDM batch schema differs from the sink schema"));
+        }
         let run_no = i32::try_from(self.config.run_number).map_err(|_| {
             LadduDataError::Sink(format!(
                 "run number {} does not fit in the HDDM i32 field",
@@ -464,20 +460,105 @@ impl EventSink for HddmSink {
                     recon_view: None,
                 }],
             };
-            self.writer
-                .write_record(&record)
-                .map_err(|e| LadduDataError::Sink(e.to_string()))?;
+            record.write_hddm(&mut writing.writer).map_err(sink_error)?;
             self.next_event_number = self.next_event_number.checked_add(1).ok_or_else(|| {
                 LadduDataError::Sink("HDDM event number overflowed i32".to_string())
             })?;
         }
         Ok(())
     }
+}
+
+impl EventSink for HddmSink {
+    fn begin(&mut self, schema: Arc<Schema>, _plan: WritePlan) -> LadduDataResult<()> {
+        if self.writing.is_some() {
+            return Err(sink_error("HDDM sink has already begun"));
+        }
+        let staging = self.staging.take();
+        let p4_names = schema.p4s();
+        if !p4_names.contains(&self.config.beam_label) {
+            return Err(LadduDataError::Schema(format!(
+                "No particle labeled \"{}\" was found in the generator schema!",
+                self.config.beam_label
+            )));
+        }
+        if !p4_names.contains(&self.config.target_label) {
+            return Err(LadduDataError::Schema(format!(
+                "No particle labeled \"{}\" was found in the generator schema!",
+                self.config.target_label
+            )));
+        }
+        self.final_state.clear();
+        for (i, p4_name) in p4_names.iter().enumerate() {
+            let properties = self.config.particles.get(p4_name).copied().ok_or_else(|| {
+                LadduDataError::Schema(format!(
+                    "No GlueX particle mapping was configured for {p4_name:?}"
+                ))
+            })?;
+            let index_particle = (i, properties);
+            if *p4_name == self.config.beam_label {
+                self.beam = index_particle;
+            } else if *p4_name == self.config.target_label {
+                self.target = index_particle;
+            } else {
+                self.final_state.push(index_particle);
+            }
+        }
+        let staging = staging.map_or_else(
+            || stage_output(&self.path, ".gluex-hddm-").map_err(sink_error),
+            Ok,
+        )?;
+        let (file, temporary) = staging.into_parts();
+        let mut file = BufWriter::new(file);
+        // HDDM streams begin with the model element, without the XML declaration.
+        let model = hddm_s::MODEL.trim_start();
+        let header = model
+            .strip_prefix("<?xml")
+            .and_then(|xml| xml.split_once("?>"))
+            .map_or(model, |(_, header)| header.trim_start());
+        file.write_all(header.as_bytes()).map_err(sink_error)?;
+        self.next_event_number = self.config.first_event_number;
+        self.rng = Rng::with_seed(self.config.random_seed);
+        self.writing = Some(HddmOutput {
+            writer: HddmWriter::new(file),
+            temporary,
+            schema,
+        });
+        Ok(())
+    }
+
+    fn write_batch(&mut self, batch: &EventBatch) -> LadduDataResult<()> {
+        let result = self.write_events(batch);
+        if result.is_err() {
+            self.writing.take();
+        }
+        result
+    }
 
     fn finish(&mut self) -> LadduDataResult<()> {
-        self.writer
-            .finish()
-            .map_err(|e| LadduDataError::Sink(e.to_string()))
+        let HddmOutput {
+            mut writer,
+            temporary,
+            ..
+        } = self
+            .writing
+            .take()
+            .ok_or_else(|| sink_error("HDDM sink has not begun"))?;
+        let flushed = writer.flush();
+        drop(writer);
+        flushed.map_err(sink_error)?;
+        if self.replace {
+            temporary.persist(&self.path)
+        } else {
+            temporary.persist_noclobber(&self.path)
+        }
+        .map_err(|error| sink_error(error.error))
+    }
+
+    fn abort(&mut self) -> LadduDataResult<()> {
+        self.staging.take();
+        self.writing.take();
+        Ok(())
     }
 }
 
