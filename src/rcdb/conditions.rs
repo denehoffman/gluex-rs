@@ -683,6 +683,9 @@ pub mod aliases {
     use crate::core::run_periods::RunPeriod;
 
     use super::{Expr, all, any, float_cond, int_cond, run_period, string_cond};
+
+    pub(crate) const POLARIZATION_ANGLE: &str = "polarization_angle";
+    pub(crate) const COHERENT_BEAM_MIN_ANGLE: f64 = 0.0;
     use crate::rcdb::{RCDBError, RCDBResult};
 
     /// Returns the reusable expression for the `is_production` alias.
@@ -790,13 +793,13 @@ pub mod aliases {
     /// Returns the reusable expression for the `is_amorph_radiator` alias.
     #[must_use]
     pub fn is_amorph_radiator() -> Expr {
-        float_cond("polarization_angle").lt(0.0)
+        float_cond(POLARIZATION_ANGLE).lt(COHERENT_BEAM_MIN_ANGLE)
     }
 
     /// Returns the reusable expression for the `is_coherent_beam` alias.
     #[must_use]
     pub fn is_coherent_beam() -> Expr {
-        float_cond("polarization_angle").ge(0.0)
+        float_cond(POLARIZATION_ANGLE).ge(COHERENT_BEAM_MIN_ANGLE)
     }
 
     /// Returns the reusable expression for the `is_field_off` alias.

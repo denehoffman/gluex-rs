@@ -9,7 +9,10 @@ use crate::{
     CancellationToken, ExecutionOptions, GlueXError, Histogram, Id, MissingDataPolicy,
     RESTVersionContext, RESTVersionSelection, ReconstructionSelection, RunNumber, RunPeriod,
     RunProvenance, RunSet, Sources,
-    lumi::{FluxHistograms, Luminosity, LuminosityContext, LuminosityError, RunLuminosity},
+    lumi::{
+        FluxHistograms, Luminosity, LuminosityBatch, LuminosityContext, LuminosityError,
+        RunLuminosity,
+    },
 };
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -27,6 +30,7 @@ const LUMINOSITY_ASSUMPTIONS: &[&str] = &[
     "the luminosity error includes tagged counting and target density with pair-spectrometer acceptance, converter thickness and livetime held fixed",
     "photon-energy bin edges are expressed in GeV and tagged luminosity is reported in inverse picobarns",
     "coherent-peak filtering uses the default-variation CCDB /PHOTON_BEAM/coherent_energy assignment resolved for each run",
+    "polarized run eligibility uses the RCDB polarization_angle condition",
     "REST selection supplies the variation and effective timestamp for reconstruction-dependent endpoint constants",
 ];
 const LUMINOSITY_EXCEPTIONS: &[&str] = &[
@@ -41,6 +45,7 @@ const LUMINOSITY_VALIDATION_GAPS: &[&str] = &[
     "REST selection and reconstruction mapping: authoritative procedure reference is not yet recorded",
     "RP2019_11 run-72436 override and 2021-04-23T00:00:01Z cutoff: authoritative logbook or calibration reference is not yet recorded",
 ];
+const MISSING_POLARIZATION: &str = "RCDB polarization_angle for polarized eligibility";
 
 /// Failure to construct or evaluate a `GlueX` Workflow.
 #[derive(Debug, Error)]
@@ -124,7 +129,7 @@ impl LuminosityQuery {
         query
     }
 
-    /// Require coherent-beam inputs for the selected runs.
+    /// Filter the selected runs to those with a coherent beam.
     #[must_use]
     pub fn with_polarized(&self, enabled: bool) -> Self {
         let mut query = self.clone();
@@ -144,7 +149,8 @@ impl LuminosityQuery {
     /// Use the complete luminosity inputs for `run` when a selected run has missing inputs.
     ///
     /// The substitution is explicit and recorded in the result report. The fallback run must
-    /// have a reconstruction selection and a complete set of valid workflow inputs.
+    /// have a reconstruction selection and a complete set of valid workflow inputs. For a
+    /// polarized query, both the original and fallback runs must have a known coherent beam.
     #[must_use]
     pub fn fallback_to(&self, run: RunNumber) -> Self {
         let mut query = self.clone();
@@ -185,26 +191,33 @@ impl LuminosityQuery {
         let ccdb_source = ccdb.connection_path().to_owned();
         let source_opened_at = ccdb.opened_at();
         let calculator = Luminosity::from_readers(rcdb, ccdb);
-        let mut resolution_runs = self.runs.numbers().to_vec();
-        if let Some(run) = self.fallback_run {
-            resolution_runs.push(run);
-        }
-        let resolved =
+        let selected = self.runs.numbers();
+        let mut resolution_runs = selected.to_vec();
+        let polarization = if self.polarized {
+            let status = calculator.coherent_beam_status(selected, &self.execution)?;
+            resolution_runs.retain(|run| status.get(run) == Some(&true));
+            Some(status)
+        } else {
+            resolution_runs.extend(self.fallback_run);
+            None
+        };
+        let mut resolved =
             resolve_reconstruction(&resolution_runs, &self.reconstruction, source_opened_at)?;
-        let contexts: HashMap<RunPeriod, RESTVersionContext> =
-            resolved.clone().into_iter().collect();
         let mut histograms = empty_histograms(&self.edges)?;
         let mut target_density_shifts = BTreeMap::new();
         let mut used_runs = Vec::new();
         let mut excluded_runs = Vec::new();
         let mut substitutions = Vec::new();
-        let context = LuminosityContext::new(resolution_runs, contexts)?
-            .with_coherent_peak(self.coherent_peak)
-            .with_polarized(self.polarized);
-        let batch = calculator.fetch_each(&self.edges, &context, &self.execution)?;
-        for &run in self.runs.numbers() {
+        let mut batch = self.fetch_run_luminosity(&calculator, resolution_runs, &resolved)?;
+        for &run in selected {
             if self.execution.interrupted() {
                 return Err(WorkflowError::Interrupted);
+            }
+            if let Some(status) = &polarization
+                && let Some(reason) = self.polarized_exclusion(run, status.get(&run).copied())?
+            {
+                excluded_runs.push((run, reason));
+                continue;
             }
             if let Some(run_luminosity) = batch.runs.get(&run) {
                 add_run_luminosity(&mut histograms, &mut target_density_shifts, run_luminosity)?;
@@ -228,16 +241,13 @@ impl LuminosityQuery {
                     run,
                     input: "explicit fallback run",
                 })?;
-                let fallback_luminosity = batch.runs.get(&fallback_run).ok_or_else(|| {
-                    LuminosityError::MissingRunInput {
-                        run: fallback_run,
-                        input: batch
-                            .missing
-                            .get(&fallback_run)
-                            .copied()
-                            .unwrap_or("fallback luminosity inputs"),
-                    }
-                })?;
+                let fallback_luminosity = self.fallback_luminosity(
+                    fallback_run,
+                    &calculator,
+                    &mut batch,
+                    &mut resolved,
+                    source_opened_at,
+                )?;
                 add_run_luminosity(
                     &mut histograms,
                     &mut target_density_shifts,
@@ -273,6 +283,96 @@ impl LuminosityQuery {
             target_density_shifts,
             provenance,
             report,
+        })
+    }
+
+    fn polarized_exclusion(
+        &self,
+        run: RunNumber,
+        coherent: Option<bool>,
+    ) -> Result<Option<String>, WorkflowError> {
+        match coherent {
+            Some(true) => Ok(None),
+            Some(false) => Ok(Some(
+                "noncoherent beam excluded by polarized selection".to_owned(),
+            )),
+            None => {
+                let error = LuminosityError::MissingRunInput {
+                    run,
+                    input: MISSING_POLARIZATION,
+                };
+                if self.policy == MissingDataPolicy::Report {
+                    Ok(Some(error.to_string()))
+                } else {
+                    Err(error.into())
+                }
+            }
+        }
+    }
+
+    fn fetch_run_luminosity(
+        &self,
+        calculator: &Luminosity,
+        runs: Vec<RunNumber>,
+        resolved: &BTreeMap<RunPeriod, RESTVersionContext>,
+    ) -> Result<LuminosityBatch, WorkflowError> {
+        // A polarized selection can exclude every run in a nonempty RunSet.
+        if runs.is_empty() && !self.runs.numbers().is_empty() {
+            return Ok(LuminosityBatch::default());
+        }
+        let contexts: HashMap<_, _> = resolved
+            .iter()
+            .map(|(&period, ctx)| (period, ctx.clone()))
+            .collect();
+        let context =
+            LuminosityContext::new(runs, contexts)?.with_coherent_peak(self.coherent_peak);
+        Ok(calculator.fetch_each(&self.edges, &context, &self.execution)?)
+    }
+
+    fn fallback_luminosity<'a>(
+        &self,
+        run: RunNumber,
+        calculator: &Luminosity,
+        batch: &'a mut LuminosityBatch,
+        resolved: &mut BTreeMap<RunPeriod, RESTVersionContext>,
+        source_opened_at: DateTime<Utc>,
+    ) -> Result<&'a RunLuminosity, WorkflowError> {
+        if self.polarized && !batch.runs.contains_key(&run) && !batch.missing.contains_key(&run) {
+            let status = calculator.coherent_beam_status(&[run], &self.execution)?;
+            match status.get(&run) {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(LuminosityError::MissingRunInput {
+                        run,
+                        input: "coherent beam (fallback run is noncoherent)",
+                    }
+                    .into());
+                }
+                None => {
+                    return Err(LuminosityError::MissingRunInput {
+                        run,
+                        input: MISSING_POLARIZATION,
+                    }
+                    .into());
+                }
+            }
+            let fallback_context =
+                resolve_reconstruction(&[run], &self.reconstruction, source_opened_at)?;
+            let fallback = self.fetch_run_luminosity(calculator, vec![run], &fallback_context)?;
+            batch.runs.extend(fallback.runs);
+            batch.missing.extend(fallback.missing);
+            resolved.extend(fallback_context);
+        }
+        batch.runs.get(&run).ok_or_else(|| {
+            LuminosityError::MissingRunInput {
+                run,
+                input: batch
+                    .missing
+                    .get(&run)
+                    .copied()
+                    .unwrap_or("fallback luminosity inputs"),
+            }
+            .into()
         })
     }
 
@@ -511,7 +611,7 @@ impl LuminosityReport {
     pub fn used_runs(&self) -> &[RunNumber] {
         &self.used_runs
     }
-    /// Runs omitted in report mode with the missing-input reason.
+    /// Runs omitted by selection or the missing-input report policy, with their reasons.
     #[must_use]
     pub fn excluded_runs(&self) -> &[(RunNumber, String)] {
         &self.excluded_runs

@@ -8,7 +8,10 @@ use crate::calibrations::{
 };
 use crate::ccdb::{CCDB, CCDBContext, CCDBError};
 use crate::core::{Histogram, Id};
-use crate::rcdb::{RCDB, RCDBContext, RCDBError};
+use crate::rcdb::{
+    RCDB, RCDBContext, RCDBError, ValueType,
+    conditions::aliases::{COHERENT_BEAM_MIN_ANGLE, POLARIZATION_ANGLE},
+};
 use chrono::{DateTime, TimeZone, Utc};
 use laddu::LadduPhysicsError;
 use serde::{Deserialize, Serialize};
@@ -123,7 +126,6 @@ pub(crate) struct LuminosityContext {
     runs: Vec<RunNumber>,
     rest_context: HashMap<RunPeriod, RESTVersionContext>,
     coherent_peak: bool,
-    polarized: bool,
 }
 
 impl LuminosityContext {
@@ -145,7 +147,6 @@ impl LuminosityContext {
             runs,
             rest_context,
             coherent_peak: false,
-            polarized: false,
         })
     }
 
@@ -167,23 +168,10 @@ impl LuminosityContext {
         self.coherent_peak
     }
 
-    /// Whether polarized beam constraints and constants should be used.
-    #[must_use]
-    pub const fn polarized(&self) -> bool {
-        self.polarized
-    }
-
     /// Enable or disable coherent-peak-only flux selection.
     #[must_use]
     pub const fn with_coherent_peak(mut self, enabled: bool) -> Self {
         self.coherent_peak = enabled;
-        self
-    }
-
-    /// Enable or disable polarized beam selection.
-    #[must_use]
-    pub const fn with_polarized(mut self, enabled: bool) -> Self {
-        self.polarized = enabled;
         self
     }
 }
@@ -209,6 +197,37 @@ impl Luminosity {
     }
     fn readers(&self) -> LuminosityReaders {
         self.readers.clone()
+    }
+
+    pub(crate) fn coherent_beam_status(
+        &self,
+        runs: &[RunNumber],
+        options: &crate::ExecutionOptions,
+    ) -> Result<BTreeMap<RunNumber, bool>, LuminosityError> {
+        let context = RCDBContext::default().with_runs(runs.iter().copied());
+        let rows =
+            match self
+                .readers
+                .rcdb
+                .fetch_with_options([POLARIZATION_ANGLE], &context, options)
+            {
+                Ok(rows) => rows,
+                Err(RCDBError::ConditionTypeNotFound(_)) => return Ok(BTreeMap::new()),
+                Err(error) => return Err(error.into()),
+            };
+        rows.into_iter()
+            .filter_map(|(run, mut row)| row.remove(POLARIZATION_ANGLE).map(|value| (run, value)))
+            .map(|(run, value)| {
+                let angle = value
+                    .as_float()
+                    .ok_or_else(|| RCDBError::ConditionTypeMismatch {
+                        condition_name: POLARIZATION_ANGLE.to_owned(),
+                        expected: ValueType::Float,
+                        actual: value.value_type(),
+                    })?;
+                Ok((run, angle >= COHERENT_BEAM_MIN_ANGLE))
+            })
+            .collect()
     }
 }
 
@@ -254,6 +273,7 @@ struct TaggerChannel {
     scaled_energy_range: [f64; 2],
 }
 
+#[derive(Default)]
 pub(crate) struct LuminosityBatch {
     pub runs: HashMap<RunNumber, RunLuminosity>,
     pub missing: HashMap<RunNumber, &'static str>,
@@ -268,12 +288,6 @@ pub(crate) struct RunLuminosity {
 struct FluxCacheBatch {
     entries: HashMap<RunNumber, (RunFluxCalibration, Id)>,
     missing: HashMap<RunNumber, &'static str>,
-}
-
-#[derive(Clone, Copy)]
-struct FluxSelection {
-    polarized: bool,
-    coherent_peak: bool,
 }
 
 fn invalid_schema(path: &str, detail: &str) -> CCDBError {
@@ -426,7 +440,7 @@ fn tagger_energy_for_run<'a>(
 fn get_flux_cache(
     run_period: RunPeriod,
     runs: &[RunNumber],
-    selection: FluxSelection,
+    coherent_peak: bool,
     rest_context: &crate::core::RESTVersionContext,
     rcdb: &RCDB,
     ccdb: &CCDB,
@@ -439,11 +453,6 @@ fn get_flux_cache(
         });
     }
     let run_context = RCDBContext::default().with_runs(runs.iter().copied());
-    let run_context = if selection.polarized {
-        run_context.filter(crate::rcdb::conditions::aliases::is_coherent_beam())
-    } else {
-        run_context
-    };
     let converter_rows =
         rcdb.fetch_with_options(["polarimeter_converter"], &run_context, options)?;
     let mut polarimeter_converter = HashMap::new();
@@ -473,7 +482,7 @@ fn get_flux_cache(
         .with_variation(&rest_context.variation)
         .with_timestamp(rest_context.timestamp);
     let catalog = CalibrationCatalog::new(ccdb);
-    let coherent_energies = if selection.coherent_peak {
+    let coherent_energies = if coherent_peak {
         ccdb.coherent_peaks_with_options(runs, &ccdb_context, options)?
     } else {
         std::collections::BTreeMap::new()
@@ -615,7 +624,7 @@ fn get_flux_cache(
             missing.insert(run, "TAGH scaled energy range");
             continue;
         };
-        let coherent_energy = if selection.coherent_peak {
+        let coherent_energy = if coherent_peak {
             let Some(&window) = coherent_energies.get(&run) else {
                 missing.insert(run, "coherent-energy window");
                 continue;
@@ -849,10 +858,7 @@ impl Luminosity {
             let batch = get_flux_cache(
                 period,
                 &runs,
-                FluxSelection {
-                    polarized: ctx.polarized(),
-                    coherent_peak: ctx.coherent_peak(),
-                },
+                ctx.coherent_peak(),
                 rest_context,
                 &readers.rcdb,
                 &readers.ccdb,
