@@ -2,13 +2,14 @@
 //!
 //! All four-vectors use `(E, px, py, pz)` internally. Pawian beam inference
 //! assumes a stationary proton and a massless photon travelling along +z.
-//! Pawian reads and FSRoot writes stream batches. ROOT sources materialize
-//! a file before yielding batches.
+//! AmpTools and FSRoot ROOT readers, the Pawian text reader, and the
+//! FSRoot writer stream event batches.
 
 use std::{
     cell::RefCell,
     fs::File,
     io::{BufRead, BufReader, BufWriter, Write},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -28,7 +29,7 @@ use laddu::{
     },
     prelude::LadduDataResult,
 };
-use oxyroot::{ReaderTree, RootFile, StateCallBack, WriterTree};
+use oxyroot::{Branch, ReaderTree, RootFile, StateCallBack, UnmarshalerInto, WriterTree};
 use tempfile::{NamedTempFile, TempPath};
 
 fn proton_mass() -> f64 {
@@ -91,68 +92,262 @@ pub(crate) fn stage_output(path: &Path, prefix: &str) -> std::io::Result<NamedTe
     staging.tempfile_in(parent)
 }
 
-fn batches(
-    schema: Arc<Schema>,
-    events: Vec<OwnedEvent>,
-    chunk_size: Option<usize>,
-) -> LadduDataResult<EventBatchIter> {
-    let size = chunk_size.unwrap_or(4096).max(1);
-    let result = events
-        .chunks(size)
-        .map(|chunk| EventBatch::from_events(Arc::clone(&schema), chunk.to_vec()))
-        .collect::<Vec<_>>();
-    Ok(Box::new(result.into_iter()))
+fn root_error(path: &Path, tree: &str, message: impl std::fmt::Display) -> LadduDataError {
+    source_error(format!("{}: tree {tree:?}: {message}", path.display()))
 }
 
-fn open_tree(path: &PathBuf, name: &str) -> LadduDataResult<ReaderTree> {
-    std::panic::catch_unwind(|| {
-        let mut file = RootFile::open(path).map_err(source_error)?;
-        file.get_tree(name).map_err(source_error)
+fn open_tree(path: &Path, name: &str) -> LadduDataResult<ReaderTree> {
+    catch_unwind(|| RootFile::open(path)?.get_tree(name))
+        .map_err(|_| root_error(path, name, "ROOT layout unsupported by oxyroot"))?
+        .map_err(|error| root_error(path, name, error))
+}
+
+fn root_entry_count(path: &Path, name: &str, tree: &ReaderTree) -> LadduDataResult<usize> {
+    usize::try_from(tree.entries()).map_err(|_| {
+        root_error(
+            path,
+            name,
+            format!("invalid entry count {}", tree.entries()),
+        )
     })
-    .map_err(|_| {
-        source_error(format!(
-            "{} uses a ROOT layout unsupported by oxyroot",
-            path.display()
-        ))
-    })?
 }
 
-fn branch_f64(tree: &ReaderTree, name: &str) -> LadduDataResult<Vec<f64>> {
-    let branch = tree
-        .branch(name)
-        .ok_or_else(|| source_error(format!("missing ROOT branch {name}")))?;
-    if !matches!(
-        branch.item_type_name().as_str(),
-        "double" | "Double_t" | "f64"
-    ) {
-        return Err(source_error(format!(
-            "ROOT branch {name} must be Double_t, found {}",
-            branch.item_type_name()
-        )));
-    }
-    branch
-        .as_iter::<f64>()
-        .map_err(source_error)
-        .map(|values| values.collect())
+#[derive(Clone, Copy)]
+struct RootRead<'a> {
+    path: &'a Path,
+    tree_name: &'a str,
+    tree: &'a ReaderTree,
+    entries: usize,
 }
 
-fn branch_f32(tree: &ReaderTree, name: &str) -> LadduDataResult<Vec<f32>> {
-    let branch = tree
-        .branch(name)
-        .ok_or_else(|| source_error(format!("missing ROOT branch {name}")))?;
-    if !matches!(
-        branch.item_type_name().as_str(),
-        "float" | "Float_t" | "f32"
-    ) {
-        return Err(source_error(format!(
-            "ROOT branch {name} must be Float_t, found {}",
-            branch.item_type_name()
-        )));
+impl<'a> RootRead<'a> {
+    fn branch_error(self, name: &str, message: impl std::fmt::Display) -> LadduDataError {
+        root_error(
+            self.path,
+            self.tree_name,
+            format_args!("branch {name:?}: {message}"),
+        )
     }
-    branch
-        .as_iter::<f32>()
-        .map_err(source_error)
-        .map(|values| values.collect())
+
+    fn branch(self, name: &str) -> LadduDataResult<&'a Branch> {
+        let branch = self
+            .tree
+            .branch(name)
+            .ok_or_else(|| self.branch_error(name, "missing branch"))?;
+        let entries = branch.entries();
+        if usize::try_from(entries).ok() != Some(self.entries) {
+            let first = usize::try_from(entries).unwrap_or(0).min(self.entries);
+            return Err(self.branch_error(
+                name,
+                format_args!(
+                    "expected {} entries, found {entries} (first affected entry {first})",
+                    self.entries
+                ),
+            ));
+        }
+        Ok(branch)
+    }
+
+    fn column<T>(
+        self,
+        name: &str,
+        values: impl Iterator<Item = Result<T, String>> + 'a,
+    ) -> LadduDataResult<RootColumn<'a, T>> {
+        let mut column = RootColumn {
+            input: self,
+            name: name.to_owned(),
+            values: Box::new(values),
+        };
+        if self.entries == 0 {
+            column.check_end()?;
+        }
+        Ok(column)
+    }
+
+    fn scalar<T: UnmarshalerInto<Item = T> + 'a>(
+        self,
+        name: &str,
+        expected: &str,
+        accepted: &[&str],
+    ) -> LadduDataResult<RootColumn<'a, T>> {
+        let branch = self.branch(name)?;
+        let actual = branch.item_type_name();
+        if !accepted.contains(&actual.as_str()) {
+            return Err(
+                self.branch_error(name, format_args!("expected {expected}, found {actual}"))
+            );
+        }
+        self.column(name, decode_branch::<T>(branch))
+    }
+
+    fn float_array(self, name: &str) -> LadduDataResult<RootColumn<'a, Vec<f32>>> {
+        let branch = self.branch(name)?;
+        match branch.item_type_name().as_str() {
+            "float[]" => self.column(
+                name,
+                decode_branch::<oxyroot::Slice<f32>>(branch)
+                    .map(|value| value.map(oxyroot::Slice::into_vec)),
+            ),
+            "vector<float>" => self.column(name, decode_branch::<Vec<f32>>(branch)),
+            actual => Err(self.branch_error(
+                name,
+                format_args!("expected a Float_t array, found {actual}"),
+            )),
+        }
+    }
+}
+
+fn decode_branch<'a, T: UnmarshalerInto<Item = T> + 'a>(
+    branch: &'a Branch,
+) -> impl Iterator<Item = Result<T, String>> + 'a {
+    std::iter::once_with(move || {
+        branch.get_basket(|buffer| {
+            buffer
+                .read_object_into::<T>()
+                .map_err(|error| error.to_string())
+        })
+    })
+    .flatten()
+}
+
+struct RootColumn<'a, T> {
+    input: RootRead<'a>,
+    name: String,
+    values: Box<dyn Iterator<Item = Result<T, String>> + 'a>,
+}
+
+impl<T> RootColumn<'_, T> {
+    fn next_value(&mut self, row: usize) -> LadduDataResult<Option<T>> {
+        let decode_error = |error: &str| {
+            self.input
+                .branch_error(&self.name, format_args!("entry {row}: {error}"))
+        };
+        catch_unwind(AssertUnwindSafe(|| self.values.next()))
+            .map_err(|_| decode_error("oxyroot could not decode the basket"))?
+            .transpose()
+            .map_err(|error| decode_error(&error))
+    }
+
+    fn check_end(&mut self) -> LadduDataResult<()> {
+        let expected = self.input.entries;
+        if self.next_value(expected)?.is_some() {
+            return Err(self.input.branch_error(
+                &self.name,
+                format_args!(
+                    "expected {expected} entries, found at least {} (first affected entry {expected})",
+                    expected + 1
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, row: usize) -> LadduDataResult<T> {
+        let value = self.next_value(row)?.ok_or_else(|| {
+            self.input.branch_error(
+                &self.name,
+                format_args!(
+                    "expected {} entries, decoded {row} (first affected entry {row})",
+                    self.input.entries,
+                ),
+            )
+        })?;
+        if row + 1 == self.input.entries {
+            self.check_end()?;
+        }
+        Ok(value)
+    }
+}
+
+fn p4_components<T>([e, px, py, pz]: [LadduDataResult<T>; 4]) -> LadduDataResult<[T; 4]> {
+    Ok([e?, px?, py?, pz?])
+}
+
+fn root_p4<T: Into<f64>>(
+    columns: &mut [RootColumn<'_, T>; 4],
+    row: usize,
+) -> LadduDataResult<RealVec4> {
+    let [e, px, py, pz] = p4_components(columns.each_mut().map(|column| column.read(row)))?;
+    Ok(RealVec4::new(e.into(), px.into(), py.into(), pz.into()))
+}
+
+const ROOT_BATCH_ROWS: usize = 4096;
+
+fn send_root_batches(
+    schema: &Arc<Schema>,
+    entries: usize,
+    chunk_size: Option<usize>,
+    output: &SyncSender<EventBatch>,
+    mut event: impl FnMut(usize) -> LadduDataResult<OwnedEvent>,
+) -> LadduDataResult<()> {
+    let size = chunk_size
+        .unwrap_or(ROOT_BATCH_ROWS)
+        .clamp(1, ROOT_BATCH_ROWS);
+    for start in (0..entries).step_by(size) {
+        let mut batch = EventBatchBuilder::new(Arc::clone(schema));
+        for row in start..entries.min(start + size) {
+            batch.push_event(event(row)?)?;
+        }
+        if output.send(batch.finish()?).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+struct RootBatches {
+    incoming: Option<Receiver<EventBatch>>,
+    worker: Option<JoinHandle<LadduDataResult<()>>>,
+    path: PathBuf,
+    tree_name: String,
+}
+
+impl Iterator for RootBatches {
+    type Item = LadduDataResult<EventBatch>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Ok(batch) = self.incoming.as_ref()?.recv() {
+            return Some(Ok(batch));
+        }
+        self.incoming.take();
+        match self.worker.take()?.join() {
+            Ok(result) => result.err().map(Err),
+            Err(_) => Some(Err(root_error(
+                &self.path,
+                &self.tree_name,
+                "ROOT reader thread panicked",
+            ))),
+        }
+    }
+}
+
+impl Drop for RootBatches {
+    fn drop(&mut self) {
+        // Release a worker waiting to hand off its next batch before joining it.
+        self.incoming.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn root_batches(
+    path: &Path,
+    tree_name: &str,
+    read: impl FnOnce(&SyncSender<EventBatch>) -> LadduDataResult<()> + Send + 'static,
+) -> LadduDataResult<EventBatchIter> {
+    // The oxyroot tree and its borrowing iterators stay on the reader thread.
+    let (output, incoming) = mpsc::sync_channel(0);
+    let worker = thread::Builder::new()
+        .name("gluex-root-reader".into())
+        .spawn(move || read(&output))
+        .map_err(|error| root_error(path, tree_name, error))?;
+    Ok(Box::new(RootBatches {
+        incoming: Some(incoming),
+        worker: Some(worker),
+        path: path.to_path_buf(),
+        tree_name: tree_name.to_owned(),
+    }))
 }
 
 /// ROOT source for AmpTools `kin` trees.
@@ -187,68 +382,72 @@ impl AmpToolsSource {
         self.pol_in_beam = enabled;
         self
     }
-    fn read(&self) -> LadduDataResult<Vec<OwnedEvent>> {
+    fn schema_for_tree(&self, tree: &ReaderTree) -> LadduDataResult<Arc<Schema>> {
+        Ok(Arc::new(Schema::new(
+            names_for(&self.final_state_names),
+            if self.pol_in_beam {
+                vec!["polarization_fraction", "polarization_angle"]
+            } else {
+                vec![]
+            },
+            tree.branch("Weight").is_some(),
+        )?))
+    }
+
+    fn read_batches(
+        &self,
+        chunk_size: Option<usize>,
+        output: &SyncSender<EventBatch>,
+    ) -> LadduDataResult<()> {
         let tree = open_tree(&self.path, &self.tree)?;
-        let count = tree
-            .branch("NumFinalState")
-            .ok_or_else(|| source_error("missing NumFinalState"))?
-            .as_iter::<i32>()
-            .map_err(source_error)?
-            .collect::<Vec<_>>();
-        let beam = ["E_Beam", "Px_Beam", "Py_Beam", "Pz_Beam"]
-            .map(|n| branch_f32(&tree, n))
-            .into_iter()
-            .collect::<LadduDataResult<Vec<_>>>()?;
-        let final_state = [
-            "E_FinalState",
-            "Px_FinalState",
-            "Py_FinalState",
-            "Pz_FinalState",
-        ]
-        .map(|name| {
-            let branch = tree
-                .branch(name)
-                .ok_or_else(|| source_error(format!("missing ROOT branch {name}")))?;
-            match branch.item_type_name().as_str() {
-                "float[]" => branch
-                    .as_iter::<oxyroot::Slice<f32>>()
-                    .map_err(source_error)
-                    .map(|values| values.map(oxyroot::Slice::into_vec).collect::<Vec<_>>()),
-                "vector<float>" => branch
-                    .as_iter::<Vec<f32>>()
-                    .map_err(source_error)
-                    .map(|values| values.collect::<Vec<_>>()),
-                other => Err(source_error(format!(
-                    "ROOT branch {name} must contain Float_t, found {other}"
-                ))),
-            }
-        })
-        .into_iter()
-        .collect::<LadduDataResult<Vec<_>>>()?;
-        let weights = if tree.branch("Weight").is_some() {
-            Some(branch_f32(&tree, "Weight")?)
-        } else {
-            None
+        let input = RootRead {
+            path: &self.path,
+            tree_name: &self.tree,
+            tree: &tree,
+            entries: root_entry_count(&self.path, &self.tree, &tree)?,
         };
-        let mut events = Vec::with_capacity(count.len());
-        for row in 0..count.len() {
-            if count[row] < 0 || count[row] as usize != self.particles {
-                return Err(source_error(format!(
-                    "event {row}: NumFinalState does not match configured particle count"
-                )));
+        let schema = self.schema_for_tree(&tree)?;
+        let mut count =
+            input.scalar::<i32>("NumFinalState", "Int_t", &["int32_t", "Int_t", "i32"])?;
+        let f32_types = ["float", "Float_t", "f32"];
+        let mut beam = p4_components(
+            ["E_Beam", "Px_Beam", "Py_Beam", "Pz_Beam"]
+                .map(|name| input.scalar::<f32>(name, "Float_t", &f32_types)),
+        )?;
+        let mut final_state = p4_components(
+            [
+                "E_FinalState",
+                "Px_FinalState",
+                "Py_FinalState",
+                "Pz_FinalState",
+            ]
+            .map(|name| input.float_array(name)),
+        )?;
+        let mut weights = schema
+            .has_weight()
+            .then(|| input.scalar::<f32>("Weight", "Float_t", &f32_types))
+            .transpose()?;
+        let target = RealVec4::new(proton_mass(), 0.0, 0.0, 0.0);
+        send_root_batches(&schema, input.entries, chunk_size, output, |row| {
+            let declared = count.read(row)?;
+            if usize::try_from(declared).ok() != Some(self.particles) {
+                return Err(input.branch_error(
+                    &count.name,
+                    format_args!(
+                        "entry {row}: expected {} configured final-state particles, found {declared}",
+                        self.particles,
+                    ),
+                ));
             }
-            let beam_value = RealVec4::new(
-                beam[0][row] as f64,
-                beam[1][row] as f64,
-                beam[2][row] as f64,
-                beam[3][row] as f64,
-            );
+            let beam_value = root_p4(&mut beam, row)?;
             let (beam_value, scalars) = if self.pol_in_beam {
                 let fraction = beam_value.px().hypot(beam_value.py());
                 if !fraction.is_finite() || fraction > 1.0 {
-                    return Err(source_error(format!(
-                        "event {row}: invalid Zlm polarization fraction"
-                    )));
+                    return Err(root_error(
+                        &self.path,
+                        &self.tree,
+                        format_args!("entry {row}: invalid Zlm polarization fraction"),
+                    ));
                 }
                 (
                     RealVec4::new(beam_value.e(), 0.0, 0.0, beam_value.e()),
@@ -257,57 +456,52 @@ impl AmpToolsSource {
             } else {
                 (beam_value, vec![])
             };
-            let mut p4s = vec![beam_value, RealVec4::new(proton_mass(), 0.0, 0.0, 0.0)];
-            for part in 0..self.particles {
-                if final_state
-                    .iter()
-                    .any(|column| column[row].len() != self.particles)
-                {
-                    return Err(source_error(format!(
-                        "event {row}: final-state array length mismatch"
-                    )));
+            let [e, px, py, pz] = p4_components(final_state.each_mut().map(|column| {
+                let values = column.read(row)?;
+                if values.len() != self.particles {
+                    return Err(input.branch_error(
+                        &column.name,
+                        format_args!(
+                            "entry {row}: expected {declared} values from NumFinalState, found {}",
+                            values.len(),
+                        ),
+                    ));
                 }
-                p4s.push(RealVec4::new(
-                    final_state[0][row][part] as f64,
-                    final_state[1][row][part] as f64,
-                    final_state[2][row][part] as f64,
-                    final_state[3][row][part] as f64,
-                ));
-            }
-            events.push(match &weights {
-                Some(weights) => OwnedEvent::weighted(p4s, scalars, weights[row] as f64),
+                Ok(values)
+            }))?;
+            let mut p4s = Vec::with_capacity(self.particles + 2);
+            p4s.extend([beam_value, target]);
+            p4s.extend(e.into_iter().zip(px).zip(py.into_iter().zip(pz)).map(
+                |((e, px), (py, pz))| RealVec4::new(e.into(), px.into(), py.into(), pz.into()),
+            ));
+            Ok(match &mut weights {
+                Some(weights) => OwnedEvent::weighted(p4s, scalars, weights.read(row)?.into()),
                 None => OwnedEvent::new(p4s, scalars),
-            });
-        }
-        Ok(events)
+            })
+        })
     }
 }
 
 impl EventSource for AmpToolsSource {
     fn schema(&self) -> LadduDataResult<Arc<Schema>> {
-        let tree = open_tree(&self.path, &self.tree)?;
-        let weighted = tree.branch("Weight").is_some();
-        Ok(Arc::new(Schema::new(
-            names_for(&self.final_state_names),
-            if self.pol_in_beam {
-                vec!["polarization_fraction", "polarization_angle"]
-            } else {
-                vec![]
-            },
-            weighted,
-        )?))
+        self.schema_for_tree(&open_tree(&self.path, &self.tree)?)
     }
     fn capabilities(&self) -> SourceCapabilities {
         SourceCapabilities {
             exact_len: true,
+            streaming: true,
             ..Default::default()
         }
     }
     fn num_events(&self) -> LadduDataResult<Option<u64>> {
-        Ok(Some(open_tree(&self.path, &self.tree)?.entries() as u64))
+        let tree = open_tree(&self.path, &self.tree)?;
+        Ok(Some(root_entry_count(&self.path, &self.tree, &tree)? as u64))
     }
     fn batches(&self, plan: ReadPlan) -> LadduDataResult<EventBatchIter> {
-        batches(self.schema()?, self.read()?, plan.chunk_size)
+        let source = self.clone();
+        root_batches(&self.path, &self.tree, move |output| {
+            source.read_batches(plan.chunk_size, output)
+        })
     }
 }
 
@@ -354,76 +548,79 @@ impl FsRootSource {
         self.weight_branch = branch.into();
         self
     }
-    fn read(&self) -> LadduDataResult<Vec<OwnedEvent>> {
+    fn schema_for_tree(&self, tree: &ReaderTree) -> LadduDataResult<Arc<Schema>> {
+        Ok(Arc::new(Schema::new(
+            names_for(&self.final_state_names),
+            Vec::<String>::new(),
+            tree.branch(&self.weight_branch).is_some(),
+        )?))
+    }
+
+    fn read_batches(
+        &self,
+        chunk_size: Option<usize>,
+        output: &SyncSender<EventBatch>,
+    ) -> LadduDataResult<()> {
         let tree = open_tree(&self.path, &self.tree)?;
-        let n = tree.entries() as usize;
-        let mut columns = Vec::new();
-        for suffix in std::iter::once("PB".to_owned())
-            .chain((1..=self.final_state_names.len()).map(|i| format!("P{i}")))
-        {
-            columns.push(
-                ["En", "Px", "Py", "Pz"]
-                    .map(|component| {
-                        branch_f64(&tree, &format!("{}{component}{suffix}", self.prefix))
-                    })
-                    .into_iter()
-                    .collect::<LadduDataResult<Vec<_>>>()?,
-            );
-        }
-        let weights = if tree.branch(&self.weight_branch).is_some() {
-            Some(branch_f64(&tree, &self.weight_branch)?)
-        } else {
-            None
+        let input = RootRead {
+            path: &self.path,
+            tree_name: &self.tree,
+            tree: &tree,
+            entries: root_entry_count(&self.path, &self.tree, &tree)?,
         };
-        let mut events = Vec::with_capacity(n);
-        for row in 0..n {
+        let schema = self.schema_for_tree(&tree)?;
+        let scalar =
+            |name: &str| input.scalar::<f64>(name, "Double_t", &["double", "Double_t", "f64"]);
+        let mut columns = std::iter::once("PB".to_owned())
+            .chain((1..=self.final_state_names.len()).map(|index| format!("P{index}")))
+            .map(|suffix| {
+                p4_components(
+                    ["En", "Px", "Py", "Pz"]
+                        .map(|component| scalar(&format!("{}{component}{suffix}", self.prefix))),
+                )
+            })
+            .collect::<LadduDataResult<Vec<_>>>()?;
+        let mut weights = schema
+            .has_weight()
+            .then(|| scalar(&self.weight_branch))
+            .transpose()?;
+        let target = RealVec4::new(proton_mass(), 0.0, 0.0, 0.0);
+        send_root_batches(&schema, input.entries, chunk_size, output, |row| {
             let mut p4s = Vec::with_capacity(columns.len() + 1);
-            let beam = &columns[0];
-            p4s.push(RealVec4::new(
-                beam[0][row],
-                beam[1][row],
-                beam[2][row],
-                beam[3][row],
-            ));
-            p4s.push(RealVec4::new(proton_mass(), 0.0, 0.0, 0.0));
-            for column in columns.iter().skip(1) {
-                p4s.push(RealVec4::new(
-                    column[0][row],
-                    column[1][row],
-                    column[2][row],
-                    column[3][row],
-                ));
+            let mut momenta = columns.iter_mut();
+            p4s.push(root_p4(momenta.next().unwrap(), row)?);
+            p4s.push(target);
+            for column in momenta {
+                p4s.push(root_p4(column, row)?);
             }
-            events.push(match &weights {
-                Some(weights) => OwnedEvent::weighted(p4s, vec![], weights[row]),
+            Ok(match &mut weights {
+                Some(weights) => OwnedEvent::weighted(p4s, vec![], weights.read(row)?),
                 None => OwnedEvent::new(p4s, vec![]),
-            });
-        }
-        Ok(events)
+            })
+        })
     }
 }
 
 impl EventSource for FsRootSource {
     fn schema(&self) -> LadduDataResult<Arc<Schema>> {
-        let tree = open_tree(&self.path, &self.tree)?;
-        let weighted = tree.branch(&self.weight_branch).is_some();
-        Ok(Arc::new(Schema::new(
-            names_for(&self.final_state_names),
-            Vec::<String>::new(),
-            weighted,
-        )?))
+        self.schema_for_tree(&open_tree(&self.path, &self.tree)?)
     }
     fn capabilities(&self) -> SourceCapabilities {
         SourceCapabilities {
             exact_len: true,
+            streaming: true,
             ..Default::default()
         }
     }
     fn num_events(&self) -> LadduDataResult<Option<u64>> {
-        Ok(Some(open_tree(&self.path, &self.tree)?.entries() as u64))
+        let tree = open_tree(&self.path, &self.tree)?;
+        Ok(Some(root_entry_count(&self.path, &self.tree, &tree)? as u64))
     }
     fn batches(&self, plan: ReadPlan) -> LadduDataResult<EventBatchIter> {
-        batches(self.schema()?, self.read()?, plan.chunk_size)
+        let source = self.clone();
+        root_batches(&self.path, &self.tree, move |output| {
+            source.read_batches(plan.chunk_size, output)
+        })
     }
 }
 
@@ -1367,11 +1564,18 @@ mod tests {
         sink.write_batch(&second)?;
         sink.finish()?;
         let tree = open_tree(&path, "nt")?;
+        let read_column = |name| {
+            tree.branch(name)
+                .unwrap()
+                .as_iter::<f64>()
+                .map(|values| values.collect::<Vec<_>>())
+                .map_err(source_error)
+        };
         let values: Vec<_> = (1..8197).map(f64::from).collect();
         let negatives: Vec<_> = values.iter().map(|value| -value).collect();
-        assert_eq!(branch_f64(&tree, "PxP1")?, values);
-        assert_eq!(branch_f64(&tree, "PyP1")?, negatives);
-        assert_eq!(branch_f64(&tree, "weight")?, negatives);
+        assert_eq!(read_column("PxP1")?, values);
+        assert_eq!(read_column("PyP1")?, negatives);
+        assert_eq!(read_column("weight")?, negatives);
         assert_eq!(
             std::fs::read_dir(dir.path()).map_err(sink_error)?.count(),
             1
@@ -1431,6 +1635,111 @@ mod tests {
         assert!((event.scalar(0) - 0.4).abs() < 1e-6);
         assert_eq!(event.p4(0).px(), 0.0);
         assert!((event.weight() - 1.5).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn root_column_checks_decoded_length_even_with_matching_metadata() -> LadduDataResult<()> {
+        let tree = ReaderTree::default();
+        let input = RootRead {
+            path: Path::new("events.root"),
+            tree_name: "nt",
+            tree: &tree,
+            entries: 2,
+        };
+        let mut short = input.column("EnPB", [Ok(1.0)].into_iter())?;
+        assert!((short.read(0)? - 1.0_f64).abs() < f64::EPSILON);
+        let error = short.read(1).unwrap_err().to_string();
+        assert!(error.contains("events.root: tree \"nt\": branch \"EnPB\""));
+        assert!(error.contains("expected 2 entries, decoded 1 (first affected entry 1)"));
+
+        let mut long = input.column("EnPB", [Ok(1.0), Ok(2.0), Ok(3.0)].into_iter())?;
+        assert!((long.read(0)? - 1.0_f64).abs() < f64::EPSILON);
+        let error = long.read(1).unwrap_err().to_string();
+        assert!(error.contains("expected 2 entries, found at least 3 (first affected entry 2)"));
+        Ok(())
+    }
+
+    #[test]
+    fn fsroot_distinguishes_missing_and_short_weight_branches() -> LadduDataResult<()> {
+        let dir = tempfile::tempdir().map_err(sink_error)?;
+        for short_weight in [false, true] {
+            let path = dir.path().join(format!("short-weight-{short_weight}.root"));
+            let mut file = RootFile::create(&path).map_err(sink_error)?;
+            let mut tree = WriterTree::new("nt");
+            for suffix in ["PB", "P1"] {
+                for branch in ["En", "Px", "Py", "Pz"] {
+                    tree.new_branch(format!("{branch}{suffix}"), [1.0_f64, 2.0].into_iter());
+                }
+            }
+            if short_weight {
+                tree.new_branch("weight", [0.5_f64].into_iter());
+            }
+            tree.write(&mut file).map_err(sink_error)?;
+            file.close().map_err(sink_error)?;
+            drop(file);
+            let source = FsRootSource::new(&path, 1);
+            let mut batches = source.batches(ReadPlan::default())?;
+            let first = batches.next().unwrap();
+            if short_weight {
+                let error = first.unwrap_err().to_string();
+                assert!(error.contains("short-weight-true.root: tree \"nt\": branch \"weight\""));
+                assert!(error.contains("expected 2 entries, found 1 (first affected entry 1)"));
+            } else {
+                let batch = first?;
+                assert!(!batch.schema().has_weight());
+                assert!(
+                    batch
+                        .iter()
+                        .all(|event| (event.weight() - 1.0).abs() < f64::EPSILON)
+                );
+            }
+            assert!(batches.next().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn amptools_validates_arrays_on_zero_particle_entries_after_streaming_earlier_batches()
+    -> LadduDataResult<()> {
+        let dir = tempfile::tempdir().map_err(sink_error)?;
+        let path = dir.path().join("amp-arrays.root");
+        let mut file = RootFile::create(&path).map_err(sink_error)?;
+        let mut tree = WriterTree::new("kin");
+        tree.new_branch("NumFinalState", [0_i32, 0, 0].into_iter());
+        for name in ["E_Beam", "Px_Beam", "Py_Beam", "Pz_Beam"] {
+            tree.new_branch(name, [1.0_f32, 2.0, 3.0].into_iter());
+        }
+        for name in [
+            "E_FinalState",
+            "Px_FinalState",
+            "Py_FinalState",
+            "Pz_FinalState",
+        ] {
+            let invalid = if name == "Pz_FinalState" {
+                vec![1.0_f32]
+            } else {
+                vec![]
+            };
+            tree.new_branch(name, [vec![], vec![], invalid].into_iter());
+        }
+        tree.write(&mut file).map_err(sink_error)?;
+        file.close().map_err(sink_error)?;
+        drop(file);
+
+        let source = AmpToolsSource::new(&path, 0);
+        let mut plan = ReadPlan::serial();
+        plan.chunk_size = Some(1);
+        let mut batches = source.batches(plan)?;
+        for energy in [1.0, 2.0] {
+            let batch = batches.next().unwrap()?;
+            assert_eq!(batch.len(), 1);
+            assert!((batch.event(0).p4(0).e() - energy).abs() < f64::EPSILON);
+        }
+        let error = batches.next().unwrap().unwrap_err().to_string();
+        assert!(error.contains("amp-arrays.root: tree \"kin\": branch \"Pz_FinalState\""));
+        assert!(error.contains("entry 2: expected 0 values from NumFinalState, found 1"));
+        assert!(batches.next().is_none());
         Ok(())
     }
 }

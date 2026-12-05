@@ -30,6 +30,8 @@ data.write_to(gluex.io.pawian_sink("copy.dat", particles=3, weights=True))
 
 FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momentum and weight branches must be `Double_t`; native AmpTools momentum branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
 
+FSRoot and AmpTools readers assemble batches of up to 4,096 events and honor smaller `chunk_size=` values passed to `data.batches()`. Use `cache="streaming"` to consume batches directly. oxyroot also buffers the current ROOT basket for each branch. Each branch used by the reader must agree with the tree's entry count. AmpTools also checks each final-state array against `NumFinalState` for the same entry. An absent weight branch gives every event unit weight. Errors identify the file, tree, branch, and affected zero-based entry when known.
+
 FSRoot export writes the beam four-vector, one or more final-state four-vectors, and the weight. In FSRoot, calculate squared invariant masses from the four-vectors using expressions like `MASS2(1,2)` for the first two final-state particles.
 
 The FSRoot writer processes one batch at a time, and oxyroot retains basket buffers and metadata. Set `chunk_size=` on `write_fsroot()` or `fsroot_sink()` to control the number of events passed in each batch.
@@ -145,4 +147,4 @@ if execution.rank == 0:
 mpiexec -n 2 python convert_events.py
 ```
 
-`output="auto"` writes one file per rank. If a rank fails, files already completed by other ranks may remain. With `output="single"`, rank zero receives a stream of batches and writes one file. The gluex-rs readers use laddu's generic row or contiguous partitioning, which scans the input on each rank. AmpTools and FSRoot sources load a complete file per traversal.
+`output="auto"` writes one file per rank. If a rank fails, files already completed by other ranks may remain. With `output="single"`, rank zero receives a stream of batches and writes one file. The gluex-rs readers use laddu's generic partitioning, which scans the input on each rank.
