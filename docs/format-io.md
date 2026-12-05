@@ -30,6 +30,8 @@ data.write_to(gluex.io.pawian_sink("copy.dat", particles=3, weights=True))
 
 FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momentum and weight branches must be `Double_t`; native AmpTools momentum branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
 
+Pawian accepts finite signed weights. For a nonfinite weight or four-momentum component, the reader reports the file, zero-based event index, and field. Momentum errors also name the final-state slot.
+
 ## GlueX Analysis Trees
 
 Install `gluex-rs[root-io]` to enable the uproot-backed reader. The reader works without CERN ROOT or PyROOT. Inspect the tree to see its branches, particle slots, and available measured and fitted four-vectors. Then declare the four-vectors you want in the output.

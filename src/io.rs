@@ -465,6 +465,22 @@ impl PawianSource {
         self.unit = unit;
         self
     }
+
+    fn require_finite(
+        &self,
+        row: usize,
+        field: impl std::fmt::Display,
+        value: f64,
+    ) -> LadduDataResult<()> {
+        if !value.is_finite() {
+            return Err(source_error(format!(
+                "{}: event {row}: nonfinite {field}: {value}",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+
     fn read(&self) -> LadduDataResult<Vec<OwnedEvent>> {
         let reader = BufReader::new(File::open(&self.path).map_err(source_error)?);
         let mut values = Vec::new();
@@ -489,6 +505,7 @@ impl PawianSource {
         for (row, record) in values.chunks(width).enumerate() {
             let mut offset = 0;
             let weight = if self.weights {
+                self.require_finite(row, "weight", record[0])?;
                 offset += 1;
                 Some(record[0])
             } else {
@@ -510,12 +527,19 @@ impl PawianSource {
                 PawianUnit::MeV => 0.001,
             };
             let mut finals = Vec::new();
-            for part in 0..self.final_state_names.len() {
+            for (part, particle) in self.final_state_names.iter().enumerate() {
                 let q = &record[offset + part * 4..offset + part * 4 + 4];
                 let (e, px, py, pz) = match self.order {
                     PawianOrder::PxPyPzE => (q[3], q[0], q[1], q[2]),
                     PawianOrder::EPxPyPz => (q[0], q[1], q[2], q[3]),
                 };
+                for (component, value) in [("E", e), ("Px", px), ("Py", py), ("Pz", pz)] {
+                    self.require_finite(
+                        row,
+                        format_args!("particle {particle:?} component {component}"),
+                        value,
+                    )?;
+                }
                 finals.push(RealVec4::new(e * scale, px * scale, py * scale, pz * scale));
             }
             let energy: f64 = finals.iter().map(|v| v.e()).sum::<f64>() - proton_mass();
@@ -878,6 +902,63 @@ mod tests {
         assert!((event.p4(0).e() - 5.0).abs() < 1e-10);
         assert!((event.scalar(1) - 0.25).abs() < 1e-10);
         assert!((event.weight() - 1.5).abs() < 1e-10);
+        Ok(())
+    }
+
+    #[test]
+    fn pawian_rejects_nonfinite_weights_and_momenta_by_field() -> LadduDataResult<()> {
+        let dir = tempfile::tempdir().map_err(source_error)?;
+        let path = dir.path().join("events.dat");
+        let energy = proton_mass() + 1.0;
+        let serialize = |values: &[f64]| {
+            values
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (order, valid, fields) in [
+            (
+                PawianOrder::PxPyPzE,
+                [-1.5, 0.0, 0.0, 1.0, energy],
+                ["weight", "Px", "Py", "Pz", "E"],
+            ),
+            (
+                PawianOrder::EPxPyPz,
+                [-1.5, energy, 0.0, 0.0, 1.0],
+                ["weight", "E", "Px", "Py", "Pz"],
+            ),
+        ] {
+            let source = PawianSource::new(&path, vec!["recoil".into()])
+                .with_weights(true)
+                .with_order(order);
+            let valid_record = serialize(&valid);
+            std::fs::write(&path, format!("{valid_record}\n")).map_err(source_error)?;
+            let batch = source.batches(ReadPlan::default())?.next().unwrap()?;
+            assert!((batch.iter().next().unwrap().weight() + 1.5).abs() < f64::EPSILON);
+
+            for (column, field) in fields.into_iter().enumerate() {
+                for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    let mut invalid = valid;
+                    invalid[column] = value;
+                    std::fs::write(&path, format!("{valid_record}\n{}\n", serialize(&invalid)))
+                        .map_err(source_error)?;
+                    let error = source
+                        .batches(ReadPlan::default())
+                        .err()
+                        .expect("nonfinite Pawian value should be rejected")
+                        .to_string();
+                    let expected = if column == 0 {
+                        "nonfinite weight".to_owned()
+                    } else {
+                        format!("nonfinite particle \"recoil\" component {field}")
+                    };
+                    assert!(error.contains(path.to_str().unwrap()), "{error}");
+                    assert!(error.contains("event 1"), "{error}");
+                    assert!(error.contains(&expected), "{error}");
+                }
+            }
+        }
         Ok(())
     }
 
