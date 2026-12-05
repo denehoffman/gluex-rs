@@ -5,7 +5,9 @@ use chrono::{Duration, Utc};
 use gluex_rs::{
     CancellationToken, GlueX, RESTVersionSelection, ReconstructionSelection, RunPeriod,
     RunSelection, SourceConfig, WorkflowError,
-    lumi::{AVOGADRO_CONSTANT, BERILLIUM_RADIATION_LENGTH_METERS, TARGET_LENGTH_CM},
+    lumi::{
+        AVOGADRO_CONSTANT, BERILLIUM_RADIATION_LENGTH_METERS, FluxHistograms, TARGET_LENGTH_CM,
+    },
 };
 use std::time::Duration as StdDuration;
 
@@ -170,6 +172,151 @@ fn luminosity_uses_the_calibrated_endpoint_to_scale_tagger_energy() {
     );
 }
 
+const TAGGER_TABLES: [(i64, i64, &str); 4] = [
+    (
+        592,
+        10005,
+        "/PHOTON_BEAM/pair_spectrometer/lumi/tagm/tagged",
+    ),
+    (232, 10003, "/PHOTON_BEAM/microscope/scaled_energy_range"),
+    (
+        594,
+        10006,
+        "/PHOTON_BEAM/pair_spectrometer/lumi/tagh/tagged",
+    ),
+    (231, 10002, "/PHOTON_BEAM/hodoscope/scaled_energy_range"),
+];
+
+const TAGGER_VAULTS: [&str; 4] = [
+    "1|300|10|2|100|5",
+    "1|0.72|0.722|2|0.78|0.782",
+    "1|50|3|2|250|8",
+    "1|0.725|0.727|2|0.77|0.772",
+];
+
+fn tagger_fixture(vaults: [&str; 4]) -> Result<FluxHistograms, WorkflowError> {
+    let rcdb = fixtures::rcdb();
+    let ccdb = fixtures::ccdb();
+    let connection = rusqlite::Connection::open(ccdb.path()).unwrap();
+    for ((table, set, _), vault) in TAGGER_TABLES.into_iter().zip(vaults) {
+        connection
+            .execute("UPDATE typeTables SET nRows = 2 WHERE id = ?", [table])
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE constantSets SET vault = ? WHERE id = ?",
+                rusqlite::params![vault, set],
+            )
+            .unwrap();
+    }
+    let gx = GlueX::open(
+        SourceConfig::sqlite(rcdb.path()),
+        SourceConfig::sqlite(ccdb.path()),
+    )
+    .unwrap();
+    let runs = gx
+        .runs(RunSelection::runs([50_685]))
+        .unwrap()
+        .collect()
+        .unwrap();
+    let result = gx
+        .workflows()
+        .luminosity(&runs, reconstruction(), [8.0, 8.5, 9.0, 9.5])
+        .collect()?;
+    Ok(result.histograms().clone())
+}
+
+#[test]
+fn tagged_flux_and_errors_are_invariant_under_tagger_row_order() {
+    let expected = tagger_fixture(TAGGER_VAULTS).unwrap();
+    let count = |flux, scaled_midpoint| {
+        let scale =
+            (0.962_48 / 0.968_2) * 9.0 / (7.0 * (75e-6 / BERILLIUM_RADIATION_LENGTH_METERS));
+        let energy = 11.630_002_5 * scaled_midpoint;
+        let acceptance = 0.798_871 * (1.0 - 2.0 * 3.124_48 / energy);
+        flux * scale / acceptance
+    };
+    assert_relative_eq!(expected.tagm_flux.counts()[0], count(300.0, 0.721));
+    assert_relative_eq!(expected.tagh_flux.counts()[0], count(50.0, 0.726));
+    assert_relative_eq!(expected.tagm_flux.errors()[0], count(10.0, 0.721));
+    assert_relative_eq!(expected.tagh_flux.errors()[0], count(3.0, 0.726));
+    for index in 0..expected.tagged_flux.bins() {
+        assert_relative_eq!(
+            expected.tagged_flux.counts()[index],
+            expected.tagm_flux.counts()[index] + expected.tagh_flux.counts()[index],
+        );
+        assert_relative_eq!(
+            expected.tagged_flux.errors()[index],
+            expected.tagm_flux.errors()[index].hypot(expected.tagh_flux.errors()[index]),
+        );
+    }
+
+    for (index, reversed) in [
+        "2|100|5|1|300|10",
+        "2|0.78|0.782|1|0.72|0.722",
+        "2|250|8|1|50|3",
+        "2|0.77|0.772|1|0.725|0.727",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut vaults = TAGGER_VAULTS;
+        vaults[index] = reversed;
+        let actual = tagger_fixture(vaults).unwrap();
+        for (before, after) in [
+            (&expected.tagged_flux, &actual.tagged_flux),
+            (&expected.tagm_flux, &actual.tagm_flux),
+            (&expected.tagh_flux, &actual.tagh_flux),
+            (&expected.tagged_luminosity, &actual.tagged_luminosity),
+        ] {
+            assert_eq!(before.counts(), after.counts());
+            assert_eq!(before.errors(), after.errors());
+        }
+    }
+}
+
+#[test]
+fn tagger_calibrations_reject_duplicate_and_unmatched_ids() {
+    for (index, replacement, detector, detail) in [
+        (0, "1|300|10|1|100|5", "TAGM", "duplicate column ID 1"),
+        (
+            1,
+            "1|0.72|0.722|1|0.78|0.782",
+            "TAGM",
+            "duplicate column ID 1",
+        ),
+        (2, "1|50|3|1|250|8", "TAGH", "duplicate counter ID 1"),
+        (
+            3,
+            "1|0.73|0.732|1|0.77|0.772",
+            "TAGH",
+            "duplicate counter ID 1",
+        ),
+        (
+            1,
+            "1|0.72|0.722|3|0.78|0.782",
+            "TAGM",
+            "tagged flux only [2], scaled energy only [3]",
+        ),
+        (
+            2,
+            "1|50|3|3|250|8",
+            "TAGH",
+            "tagged flux only [3], scaled energy only [2]",
+        ),
+        (0, "1.5|300|10|2|100|5", "TAGM", "invalid column ID 1.5"),
+    ] {
+        let mut vaults = TAGGER_VAULTS;
+        vaults[index] = replacement;
+        let error = tagger_fixture(vaults).unwrap_err().to_string();
+        assert!(error.contains(&format!("run 50685 {detector}")), "{error}");
+        let first_table = index / 2 * 2;
+        assert!(error.contains(TAGGER_TABLES[first_table].2), "{error}");
+        assert!(error.contains(TAGGER_TABLES[first_table + 1].2), "{error}");
+        assert!(error.contains(detail), "{error}");
+    }
+}
+
 #[test]
 fn fall_2019_override_changes_energy_bin_at_run_72436() {
     let rcdb = fixtures::rcdb();
@@ -193,10 +340,14 @@ fn fall_2019_override_changes_energy_bin_at_run_72436() {
              VALUES (4, '2019-11 override boundary', 72436, 72436);
              INSERT INTO constantSets (id, vault, constantTypeId) VALUES
                  (10009, '10.0', 662),
-                 (10010, '9.0', 662);
+                 (10010, '9.0', 662),
+                 (10011, '2|0.76508430013|0.765866632806', 232),
+                 (10012, '1|0.76508430013|0.765866632806', 232);
              INSERT INTO assignments (id, created, variationId, runRangeId, constantSetId) VALUES
                  (10009, '2019-01-01 00:00:00', 1, 2, 10009),
-                 (10010, '2021-04-23 00:00:00', 1, 4, 10010);",
+                 (10010, '2021-04-23 00:00:00', 1, 4, 10010),
+                 (10011, '2020-07-01 00:00:00', 1, 4, 10011),
+                 (10012, '2021-04-23 00:00:00', 1, 4, 10012);",
         )
         .unwrap();
     let gx = GlueX::open(
@@ -220,6 +371,8 @@ fn fall_2019_override_changes_energy_bin_at_run_72436() {
         .luminosity(&before, fall_2019_reconstruction(), [9.0, 9.5, 10.0])
         .collect()
         .unwrap();
+    // The boundary run's REST assignment has the wrong TAGM ID. Its override
+    // restores the matching ID before the channel join.
     let boundary = workflows
         .luminosity(&boundary, fall_2019_reconstruction(), [9.0, 9.5, 10.0])
         .collect()

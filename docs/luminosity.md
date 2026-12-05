@@ -21,6 +21,8 @@ print(result.provenance)
 
 The input must be a collected `RunSet`; the workflow does not hide an approved-production cut. Apply any RCDB predicate before collecting the runs.
 
+After resolving each run's calibration assignments, the workflow matches the tagged-flux and scaled-energy tables by TAGM `column` and TAGH `counter`. Each ID must appear once in each table for that detector. Duplicate or unmatched IDs produce a calibration error with the run and both table paths.
+
 ## Coherent-energy filtering
 
 ```python

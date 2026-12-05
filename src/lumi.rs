@@ -3,14 +3,20 @@
 //! This crate builds run-dependent flux and luminosity histograms from RCDB and
 //! CCDB calibration sources.
 
-use crate::calibrations::{CalibrationCatalog, CalibrationPayload, CalibrationSeries};
+use crate::calibrations::{
+    CalibrationCatalog, CalibrationColumnValues, CalibrationPayload, CalibrationSeries,
+};
 use crate::ccdb::{CCDB, CCDBContext, CCDBError};
 use crate::core::{Histogram, Id};
 use crate::rcdb::{RCDB, RCDBContext, RCDBError};
 use chrono::{DateTime, TimeZone, Utc};
 use laddu::LadduPhysicsError;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, str::FromStr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    str::FromStr,
+};
 use thiserror::Error;
 
 /// Radiation length of beryllium in meters.
@@ -207,7 +213,7 @@ impl Luminosity {
 }
 
 #[derive(Debug, Clone)]
-/// Cached per-run CCDB/RCDB calibration data used to build histograms.
+/// Per-run CCDB/RCDB calibration data in the original column-oriented layout.
 pub struct FluxCache {
     /// Combined livetime and converter scaling factor.
     pub livetime_scaling: f64,
@@ -231,6 +237,23 @@ pub struct FluxCache {
     pub coherent_energy: Option<(f64, f64)>,
 }
 
+struct RunFluxCalibration {
+    livetime_scaling: f64,
+    pair_spectrometer_parameters: (f64, f64, f64),
+    photon_endpoint_energy: f64,
+    tagm_channels: Vec<TaggerChannel>,
+    tagh_channels: Vec<TaggerChannel>,
+    photon_endpoint_calibration: Option<f64>,
+    target_scattering_centers: (f64, f64),
+    coherent_energy: Option<(f64, f64)>,
+}
+
+struct TaggerChannel {
+    flux: f64,
+    error: f64,
+    scaled_energy_range: [f64; 2],
+}
+
 pub(crate) struct LuminosityBatch {
     pub runs: HashMap<RunNumber, RunLuminosity>,
     pub missing: HashMap<RunNumber, &'static str>,
@@ -243,7 +266,7 @@ pub(crate) struct RunLuminosity {
 }
 
 struct FluxCacheBatch {
-    entries: HashMap<RunNumber, (FluxCache, Id)>,
+    entries: HashMap<RunNumber, (RunFluxCalibration, Id)>,
     missing: HashMap<RunNumber, &'static str>,
 }
 
@@ -289,58 +312,114 @@ fn required_double(
     })
 }
 
-#[allow(clippy::type_complexity)]
-fn fetch_three_double_rows(
-    catalog: &CalibrationCatalog,
-    path: &str,
-    runs: &[RunNumber],
-    context: &CCDBContext,
-    options: &crate::ExecutionOptions,
-) -> Result<HashMap<RunNumber, Vec<(f64, f64, f64)>>, CCDBError> {
-    let series = collect_calibration(catalog, path, runs, context, options)?;
-    series
-        .items()
-        .map(|(&run, entry)| {
-            let data = entry.payload();
-            let rows = (0..data.n_rows())
-                .map(|row| {
-                    Ok((
-                        required_double(data, 0, row, path)?,
-                        required_double(data, 1, row, path)?,
-                        required_double(data, 2, row, path)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>, CCDBError>>()?;
-            Ok((run, rows))
-        })
-        .collect()
+#[derive(Clone, Copy)]
+struct TaggerTables {
+    detector: &'static str,
+    id_column: &'static str,
+    flux: &'static str,
+    energy: &'static str,
 }
 
-fn fetch_two_double_rows(
-    catalog: &CalibrationCatalog,
-    path: &str,
-    runs: &[RunNumber],
-    context: &CCDBContext,
-    options: &crate::ExecutionOptions,
-    first_column: usize,
-    second_column: usize,
-) -> Result<HashMap<RunNumber, Vec<(f64, f64)>>, CCDBError> {
-    let series = collect_calibration(catalog, path, runs, context, options)?;
-    series
-        .items()
-        .map(|(&run, entry)| {
-            let data = entry.payload();
-            let rows = (0..data.n_rows())
-                .map(|row| {
-                    Ok((
-                        required_double(data, first_column, row, path)?,
-                        required_double(data, second_column, row, path)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>, CCDBError>>()?;
-            Ok((run, rows))
-        })
-        .collect()
+const TAGM: TaggerTables = TaggerTables {
+    detector: "TAGM",
+    id_column: "column",
+    flux: "/PHOTON_BEAM/pair_spectrometer/lumi/tagm/tagged",
+    energy: "/PHOTON_BEAM/microscope/scaled_energy_range",
+};
+
+const TAGH: TaggerTables = TaggerTables {
+    detector: "TAGH",
+    id_column: "counter",
+    flux: "/PHOTON_BEAM/pair_spectrometer/lumi/tagh/tagged",
+    energy: "/PHOTON_BEAM/hodoscope/scaled_energy_range",
+};
+
+impl TaggerTables {
+    fn error(self, run: RunNumber, detail: fmt::Arguments<'_>) -> CCDBError {
+        CCDBError::InvalidMetadata(format!(
+            "run {run} {} ({} and {}): {detail}",
+            self.detector, self.flux, self.energy,
+        ))
+    }
+
+    fn join(
+        self,
+        run: RunNumber,
+        flux: &CalibrationPayload,
+        energy: &CalibrationPayload,
+    ) -> Result<Vec<TaggerChannel>, CCDBError> {
+        let flux = self.rows_by_id(run, self.flux, flux, ["flux", "err_flux"])?;
+        let mut energy = self.rows_by_id(run, self.energy, energy, ["xlow", "xhigh"])?;
+        let mut channels = Vec::with_capacity(flux.len());
+        let mut flux_only = Vec::new();
+        for (id, [flux, error]) in flux {
+            if let Some(scaled_energy_range) = energy.remove(&id) {
+                channels.push(TaggerChannel {
+                    flux,
+                    error,
+                    scaled_energy_range,
+                });
+            } else {
+                flux_only.push(id);
+            }
+        }
+        if !flux_only.is_empty() || !energy.is_empty() {
+            let energy_only: Vec<_> = energy.into_keys().collect();
+            return Err(self.error(run, format_args!(
+                "unmatched {} IDs: tagged flux only {flux_only:?}, scaled energy only {energy_only:?}",
+                self.id_column,
+            )));
+        }
+        Ok(channels)
+    }
+
+    fn rows_by_id(
+        self,
+        run: RunNumber,
+        path: &str,
+        data: &CalibrationPayload,
+        [lhs, rhs]: [&str; 2],
+    ) -> Result<BTreeMap<u32, [f64; 2]>, CCDBError> {
+        let doubles = |name| match data.column(name) {
+            Some(CalibrationColumnValues::Double(values)) => Ok(values),
+            _ => Err(self.error(
+                run,
+                format_args!("expected a double column {name:?} in {path}"),
+            )),
+        };
+        let ids = doubles(self.id_column)?;
+        let left = doubles(lhs)?;
+        let right = doubles(rhs)?;
+        let mut result = BTreeMap::new();
+        for (row, (&value, (&a, &b))) in ids.iter().zip(left.iter().zip(right)).enumerate() {
+            if !(0.0..=f64::from(u32::MAX)).contains(&value) || value.fract() != 0.0 {
+                return Err(self.error(run, format_args!(
+                    "invalid {} ID {value} at row {row} in {path}, expected a nonnegative integer",
+                    self.id_column,
+                )));
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let id = value as u32;
+            if result.insert(id, [a, b]).is_some() {
+                return Err(self.error(
+                    run,
+                    format_args!("duplicate {} ID {id} in {path}", self.id_column),
+                ));
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn tagger_energy_for_run<'a>(
+    base: &'a CalibrationSeries,
+    overrides: Option<&'a CalibrationSeries>,
+    run: RunNumber,
+) -> Option<&'a CalibrationPayload> {
+    overrides
+        .and_then(|series| series.get(run))
+        .or_else(|| base.get(run))
+        .map(crate::calibrations::CalibrationEntry::payload)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -430,12 +509,14 @@ fn get_flux_cache(
         fetch_pair_spectrometer_parameters(&catalog, runs, &ccdb_context, options)?;
     let mut photon_endpoint_energy =
         fetch_photon_endpoint_energy(&catalog, runs, &ccdb_context_restver, options)?;
-    let microscope_tagged_flux = fetch_tagm_tagged_flux(&catalog, runs, &ccdb_context, options)?;
-    let mut microscope_scaled_energy_range =
-        fetch_tagm_scaled_energy_range(&catalog, runs, &ccdb_context_restver, options)?;
-    let hodoscope_tagged_flux = fetch_tagh_tagged_flux(&catalog, runs, &ccdb_context, options)?;
-    let mut hodoscope_scaled_energy_range =
-        fetch_tagh_scaled_energy_range(&catalog, runs, &ccdb_context_restver, options)?;
+    let microscope_tagged_flux =
+        collect_calibration(&catalog, TAGM.flux, runs, &ccdb_context, options)?;
+    let microscope_scaled_energy_range =
+        collect_calibration(&catalog, TAGM.energy, runs, &ccdb_context_restver, options)?;
+    let hodoscope_tagged_flux =
+        collect_calibration(&catalog, TAGH.flux, runs, &ccdb_context, options)?;
+    let hodoscope_scaled_energy_range =
+        collect_calibration(&catalog, TAGH.energy, runs, &ccdb_context_restver, options)?;
     let mut photon_endpoint_calibration =
         fetch_photon_endpoint_calibration(&catalog, runs, &ccdb_context_restver, options)?;
     // Density is in mg/cm^3, so to get the number of scattering centers, we multiply density by
@@ -463,7 +544,7 @@ fn get_flux_cache(
         );
     }
 
-    if run_period == RunPeriod::RP2019_11 {
+    let energy_overrides = if run_period == RunPeriod::RP2019_11 {
         let override_context = ccdb_context.with_timestamp(rp2019_11_override_timestamp());
         apply_run_override(
             &mut photon_endpoint_energy,
@@ -471,25 +552,20 @@ fn get_flux_cache(
             RP2019_11_OVERRIDE_START,
             run_period.max_run(),
         );
-        apply_run_override(
-            &mut microscope_scaled_energy_range,
-            fetch_tagm_scaled_energy_range(&catalog, runs, &override_context, options)?,
-            RP2019_11_OVERRIDE_START,
-            run_period.max_run(),
-        );
-        apply_run_override(
-            &mut hodoscope_scaled_energy_range,
-            fetch_tagh_scaled_energy_range(&catalog, runs, &override_context, options)?,
-            RP2019_11_OVERRIDE_START,
-            run_period.max_run(),
-        );
+        let microscope =
+            collect_calibration(&catalog, TAGM.energy, runs, &override_context, options)?;
+        let hodoscope =
+            collect_calibration(&catalog, TAGH.energy, runs, &override_context, options)?;
         apply_run_override(
             &mut photon_endpoint_calibration,
             fetch_photon_endpoint_calibration(&catalog, runs, &override_context, options)?,
             RP2019_11_OVERRIDE_START,
             run_period.max_run(),
         );
-    }
+        Some((microscope, hodoscope))
+    } else {
+        None
+    };
     let mut cache = HashMap::new();
     let mut missing = HashMap::new();
     for &run in runs {
@@ -512,19 +588,30 @@ fn get_flux_cache(
             missing.insert(run, "target density");
             continue;
         };
-        let Some(microscope_flux_rows) = microscope_tagged_flux.get(&run).cloned() else {
+        let overrides = energy_overrides
+            .as_ref()
+            .filter(|_| (RP2019_11_OVERRIDE_START..=run_period.max_run()).contains(&run));
+        let Some(microscope_flux) = microscope_tagged_flux.get(run) else {
             missing.insert(run, "TAGM tagged flux");
             continue;
         };
-        let Some(microscope_energy_rows) = microscope_scaled_energy_range.get(&run).cloned() else {
+        let Some(microscope_energy) = tagger_energy_for_run(
+            &microscope_scaled_energy_range,
+            overrides.map(|(microscope, _)| microscope),
+            run,
+        ) else {
             missing.insert(run, "TAGM scaled energy range");
             continue;
         };
-        let Some(hodoscope_flux_rows) = hodoscope_tagged_flux.get(&run).cloned() else {
+        let Some(hodoscope_flux) = hodoscope_tagged_flux.get(run) else {
             missing.insert(run, "TAGH tagged flux");
             continue;
         };
-        let Some(hodoscope_energy_rows) = hodoscope_scaled_energy_range.get(&run).cloned() else {
+        let Some(hodoscope_energy) = tagger_energy_for_run(
+            &hodoscope_scaled_energy_range,
+            overrides.map(|(_, hodoscope)| hodoscope),
+            run,
+        ) else {
             missing.insert(run, "TAGH scaled energy range");
             continue;
         };
@@ -540,14 +627,12 @@ fn get_flux_cache(
         cache.insert(
             run,
             (
-                FluxCache {
+                RunFluxCalibration {
                     livetime_scaling,
                     pair_spectrometer_parameters,
                     photon_endpoint_energy,
-                    tagm_tagged_flux: microscope_flux_rows,
-                    tagm_scaled_energy_range: microscope_energy_rows,
-                    tagh_tagged_flux: hodoscope_flux_rows,
-                    tagh_scaled_energy_range: hodoscope_energy_rows,
+                    tagm_channels: TAGM.join(run, microscope_flux.payload(), microscope_energy)?,
+                    tagh_channels: TAGH.join(run, hodoscope_flux.payload(), hodoscope_energy)?,
                     photon_endpoint_calibration,
                     target_scattering_centers,
                     coherent_energy,
@@ -624,48 +709,6 @@ fn fetch_photon_endpoint_energy(
         .collect()
 }
 
-#[allow(clippy::type_complexity)]
-fn fetch_tagm_tagged_flux(
-    catalog: &CalibrationCatalog,
-    runs: &[RunNumber],
-    context: &CCDBContext,
-    options: &crate::ExecutionOptions,
-) -> Result<HashMap<RunNumber, Vec<(f64, f64, f64)>>, CCDBError> {
-    let path = "/PHOTON_BEAM/pair_spectrometer/lumi/tagm/tagged";
-    fetch_three_double_rows(catalog, path, runs, context, options)
-}
-
-fn fetch_tagm_scaled_energy_range(
-    catalog: &CalibrationCatalog,
-    runs: &[RunNumber],
-    context: &CCDBContext,
-    options: &crate::ExecutionOptions,
-) -> Result<HashMap<RunNumber, Vec<(f64, f64)>>, CCDBError> {
-    let path = "/PHOTON_BEAM/microscope/scaled_energy_range";
-    fetch_two_double_rows(catalog, path, runs, context, options, 1, 2)
-}
-
-#[allow(clippy::type_complexity)]
-fn fetch_tagh_tagged_flux(
-    catalog: &CalibrationCatalog,
-    runs: &[RunNumber],
-    context: &CCDBContext,
-    options: &crate::ExecutionOptions,
-) -> Result<HashMap<RunNumber, Vec<(f64, f64, f64)>>, CCDBError> {
-    let path = "/PHOTON_BEAM/pair_spectrometer/lumi/tagh/tagged";
-    fetch_three_double_rows(catalog, path, runs, context, options)
-}
-
-fn fetch_tagh_scaled_energy_range(
-    catalog: &CalibrationCatalog,
-    runs: &[RunNumber],
-    context: &CCDBContext,
-    options: &crate::ExecutionOptions,
-) -> Result<HashMap<RunNumber, Vec<(f64, f64)>>, CCDBError> {
-    let path = "/PHOTON_BEAM/hodoscope/scaled_energy_range";
-    fetch_two_double_rows(catalog, path, runs, context, options, 1, 2)
-}
-
 fn fetch_photon_endpoint_calibration(
     catalog: &CalibrationCatalog,
     runs: &[RunNumber],
@@ -702,27 +745,12 @@ fn empty_flux_histograms(edges: &[f64]) -> Result<FluxHistograms, LuminosityErro
     })
 }
 
-#[allow(clippy::too_many_lines)]
 fn flux_histograms_for_run(
     edges: &[f64],
     run: RunNumber,
-    data: &FluxCache,
+    data: &RunFluxCalibration,
     coherent_peak: bool,
 ) -> Result<FluxHistograms, LuminosityError> {
-    if data.tagm_tagged_flux.len() != data.tagm_scaled_energy_range.len() {
-        return Err(invalid_schema(
-            "TAGM luminosity inputs",
-            "tagged-flux and scaled-energy rows are not aligned",
-        )
-        .into());
-    }
-    if data.tagh_tagged_flux.len() != data.tagh_scaled_energy_range.len() {
-        return Err(invalid_schema(
-            "TAGH luminosity inputs",
-            "tagged-flux and scaled-energy rows are not aligned",
-        )
-        .into());
-    }
     let mut histograms = empty_flux_histograms(edges)?;
     let delta_e = data
         .photon_endpoint_calibration
@@ -730,65 +758,36 @@ fn flux_histograms_for_run(
     let scaled_endpoint = data
         .photon_endpoint_calibration
         .unwrap_or(data.photon_endpoint_energy);
-    for (tagged_flux, e_range) in data
-        .tagm_tagged_flux
-        .iter()
-        .zip(&data.tagm_scaled_energy_range)
-    {
-        let energy = (scaled_endpoint * (e_range.0 + e_range.1)).mul_add(0.5, delta_e);
-        if coherent_peak {
-            let (low, high) = data.coherent_energy.ok_or_else(|| {
-                invalid_schema(
-                    "/PHOTON_BEAM/coherent_energy",
-                    &format!("missing resolved window for run {run}"),
-                )
-            })?;
-            if energy < low || energy > high {
+    for (channels, detector_flux) in [
+        (&data.tagm_channels, &mut histograms.tagm_flux),
+        (&data.tagh_channels, &mut histograms.tagh_flux),
+    ] {
+        for channel in channels {
+            let [low, high] = channel.scaled_energy_range;
+            let energy = (scaled_endpoint * (low + high)).mul_add(0.5, delta_e);
+            if coherent_peak {
+                let (low, high) = data.coherent_energy.ok_or_else(|| {
+                    invalid_schema(
+                        "/PHOTON_BEAM/coherent_energy",
+                        &format!("missing resolved window for run {run}"),
+                    )
+                })?;
+                if energy < low || energy > high {
+                    continue;
+                }
+            }
+            let acceptance =
+                pair_spectrometer_acceptance(energy, data.pair_spectrometer_parameters);
+            if acceptance <= 0.0 {
                 continue;
             }
+            let count = channel.flux * data.livetime_scaling / acceptance;
+            let error = channel.error * data.livetime_scaling / acceptance;
+            histograms
+                .tagged_flux
+                .fill_weighted_with_error(energy, count, error)?;
+            detector_flux.fill_weighted_with_error(energy, count, error)?;
         }
-        let acceptance = pair_spectrometer_acceptance(energy, data.pair_spectrometer_parameters);
-        if acceptance <= 0.0 {
-            continue;
-        }
-        let count = tagged_flux.1 * data.livetime_scaling / acceptance;
-        let error = tagged_flux.2 * data.livetime_scaling / acceptance;
-        histograms
-            .tagged_flux
-            .fill_weighted_with_error(energy, count, error)?;
-        histograms
-            .tagm_flux
-            .fill_weighted_with_error(energy, count, error)?;
-    }
-    for (tagged_flux, e_range) in data
-        .tagh_tagged_flux
-        .iter()
-        .zip(&data.tagh_scaled_energy_range)
-    {
-        let energy = (scaled_endpoint * (e_range.0 + e_range.1)).mul_add(0.5, delta_e);
-        if coherent_peak {
-            let (low, high) = data.coherent_energy.ok_or_else(|| {
-                invalid_schema(
-                    "/PHOTON_BEAM/coherent_energy",
-                    &format!("missing resolved window for run {run}"),
-                )
-            })?;
-            if energy < low || energy > high {
-                continue;
-            }
-        }
-        let acceptance = pair_spectrometer_acceptance(energy, data.pair_spectrometer_parameters);
-        if acceptance <= 0.0 {
-            continue;
-        }
-        let count = tagged_flux.1 * data.livetime_scaling / acceptance;
-        let error = tagged_flux.2 * data.livetime_scaling / acceptance;
-        histograms
-            .tagged_flux
-            .fill_weighted_with_error(energy, count, error)?;
-        histograms
-            .tagh_flux
-            .fill_weighted_with_error(energy, count, error)?;
     }
     let (scattering_centers, _) = data.target_scattering_centers;
     for index in 0..histograms.tagged_flux.bins() {
