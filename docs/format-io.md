@@ -53,6 +53,41 @@ If a file contains multiple TTrees, pass `tree=` to select one. The reader loads
 
 The schema includes available standard fields by default, including fit χ² and NDF, measured RF and beam timing, measured beam position, and target-center Z. Inspect `tree.available_standard_fields` to see what the file supplies. Pass an explicit list of `AnalysisTreeStandardField` values to `standard_fields=` to select a subset.
 
+## GlueX Thrown Trees
+
+With `gluex-rs[root-io]` installed, declare the generated four-vectors you want. `p4.beam()` selects the stored beam four-vector. `p4.particle()` selects a species using `gluex.Particle`.
+
+### Select a decay product with `parent=`
+
+Use `parent=` to put daughters of a particular stored parent into named output columns. A native Thrown Tree stores `Thrown__ParentIndex` alongside `Thrown__PID` and `Thrown__P4`. A parent index points to another entry in the same event's thrown-particle array. A value of `-1` means the tree has no stored parent link for that particle, which includes parents omitted by the writer. [GlueX Thrown Tree format](https://halldweb.jlab.org/wiki/index.php/Analysis_TTreeFormat#Thrown_Products)
+
+In a `K_S K_S` event, use the key of another schema slot as `parent=` to bind each `π⁺` to its own kaon. The reader resolves those links during conversion. The output carries the selected four-vectors under the names you gave them. The raw parent indices and decay graph are omitted from the laddu dataset and Parquet output.
+
+```python
+import gluex
+import laddu
+
+p4 = gluex.io.ThrownTreeP4
+schema = gluex.io.ThrownTreeSchema(
+    p4s={
+        "beam": p4.beam(),
+        "recoil": p4.particle(gluex.Particle.Proton),
+        "ks_first": p4.particle(gluex.Particle.KShort),
+        "ks_second": p4.particle(gluex.Particle.KShort),
+        "pi_plus_from_first": p4.particle(gluex.Particle.PiPlus, parent="ks_first"),
+        "pi_plus_from_second": p4.particle(gluex.Particle.PiPlus, parent="ks_second"),
+    },
+)
+data = gluex.io.read_thrown_tree("thrown.root", schema=schema)
+data.write_to(laddu.ParquetSink("thrown.parquet"))
+```
+
+The two kaon slots require exactly two `K_S` matches and receive them in each event's stored particle order. The labels distinguish two interchangeable slots. Their assignment can swap if the writer changes the particle order. Each pion slot follows its selected kaon even if the pion and kaon appear far apart in the array.
+
+If you declare one slot and two particles match it, the reader reports an ambiguity. Declare both slots for interchangeable particles, or use `parent=` when a stored decay link distinguishes the particle you want. Apply kinematic selections to the named columns after reading.
+
+The reader streams one row per event and preserves `run_number`, `event_number`, and zero-based `source_entry` as exact integers. It uses `MCWeight` when present and unit weights otherwise. As with Analysis Trees, omit `tree=` when the file contains a single `TTree`. Use `inspect_tree(path).has_thrown_kinematics` to check for the event-local particle branches.
+
 ## Distributed I/O with MPI
 
 Install an MPI implementation and its development headers, then add the optional laddu MPI backend to the same Python environment as gluex-rs. The [package metadata](../pyproject.toml) lists the supported laddu versions. [laddu MPI installation](https://github.com/denehoffman/laddu/blob/v0.31.0/docs/installation.md#mpi-installation)

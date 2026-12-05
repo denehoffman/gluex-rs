@@ -761,7 +761,7 @@ impl PyParticle {
         self.0.charge_number()
     }
 
-    fn to_pdg(&self) -> isize {
+    pub(super) fn to_pdg(&self) -> isize {
         self.0.to_pdg()
     }
 
