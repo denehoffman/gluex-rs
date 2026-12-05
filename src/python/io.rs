@@ -1,5 +1,11 @@
 #[pyo3::pymodule(submodule)]
 pub(crate) mod io {
+    #[pymodule_export]
+    use super::super::analysis_tree::{
+        AnalysisTreeInspection, AnalysisTreeP4, AnalysisTreeParticle, AnalysisTreeSchema,
+        AnalysisTreeStandardField, inspect_tree, read_analysis_tree,
+    };
+
     use std::{
         path::PathBuf,
         sync::{Arc, Mutex},
@@ -26,7 +32,7 @@ pub(crate) mod io {
         types::PyDict,
     };
 
-    struct DatasetResult(Py<PyAny>);
+    pub(crate) struct DatasetResult(pub(crate) Py<PyAny>);
     pub(crate) struct WriteResult(Py<PyAny>);
     struct FormatSinkResult(Py<PyAny>);
     struct FormatSpecResult(Py<PyAny>);

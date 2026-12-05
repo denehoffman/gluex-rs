@@ -30,6 +30,29 @@ data.write_to(gluex.io.pawian_sink("copy.dat", particles=3, weights=True))
 
 FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momentum and weight branches must be `Double_t`; native AmpTools momentum branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
 
+## GlueX Analysis Trees
+
+Install `gluex-rs[root-io]` to enable the uproot-backed reader. The reader works without CERN ROOT or PyROOT. Inspect the tree to see its branches, particle slots, and available measured and fitted four-vectors. Then declare the four-vectors you want in the output.
+
+```python
+import gluex
+import laddu
+
+tree = gluex.io.inspect_tree("analysis.root")
+schema = gluex.io.AnalysisTreeSchema(
+    p4s={
+        "beam": tree.beam.measured,
+        "recoil": tree.particles["Proton"].fitted,
+    },
+)
+data = gluex.io.read_analysis_tree("analysis.root", schema=schema)
+data.write_to(laddu.ParquetSink("analysis.parquet"))
+```
+
+If a file contains multiple TTrees, pass `tree=` to select one. The reader loads projected branches in blocks of tree entries and streams one row per stored combination, in tree-entry and combination order. It uses each combination's indices to look up shared measured vectors. Each row carries exact integer `run_number`, `event_number`, `source_entry`, `combo_index`, and `beam_index` columns. The zero-based source entry identifies the parent event within the input file and tree.
+
+The schema includes available standard fields by default, including fit χ² and NDF, measured RF and beam timing, measured beam position, and target-center Z. Inspect `tree.available_standard_fields` to see what the file supplies. Pass an explicit list of `AnalysisTreeStandardField` values to `standard_fields=` to select a subset.
+
 ## Distributed I/O with MPI
 
 Install an MPI implementation and its development headers, then add the optional laddu MPI backend to the same Python environment as gluex-rs. The [package metadata](../pyproject.toml) lists the supported laddu versions. [laddu MPI installation](https://github.com/denehoffman/laddu/blob/v0.31.0/docs/installation.md#mpi-installation)

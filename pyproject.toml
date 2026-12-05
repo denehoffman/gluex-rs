@@ -32,6 +32,9 @@ dependencies = [
 gluex = "gluex:_console_main"
 
 [project.optional-dependencies]
+root-io = [
+    "uproot>=5.7.8,<6",
+]
 tests = [
     "pytest",
 ]
