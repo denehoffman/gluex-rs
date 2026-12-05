@@ -11,10 +11,10 @@ use super::{
 
 const RUN: &str = "RunNumber";
 const EVENT: &str = "EventNumber";
-const COUNT: &str = "NumThrown";
-const PID: &str = "Thrown__PID";
+pub(super) const COUNT: &str = "NumThrown";
+pub(super) const PID: &str = "Thrown__PID";
 const PARENT: &str = "Thrown__ParentIndex";
-const PARTICLE_P4: &str = "Thrown__P4";
+pub(super) const PARTICLE_P4: &str = "Thrown__P4";
 const BEAM_P4: &str = "ThrownBeam__P4";
 const WEIGHT: &str = "MCWeight";
 const IDENTIFIERS: [(&str, &str); 3] = [

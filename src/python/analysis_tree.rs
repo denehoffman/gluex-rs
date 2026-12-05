@@ -30,6 +30,7 @@ const IDS: [(&str, &str); 5] = [
     ("combo_index", "uint32"),
     ("beam_index", "uint32"),
 ];
+const GENERATED_SOURCE_ENTRY: &str = "generated_source_entry";
 
 /// A four-vector branch, optionally reached through a per-combination index branch.
 #[pyclass(module = "gluex.io", frozen, skip_from_py_object)]
@@ -360,6 +361,7 @@ struct Plan {
     fields: Vec<AnalysisTreeStandardField>,
     need_beam_count: bool,
     target_z: Option<f64>,
+    generated_entries: Option<Vec<u64>>,
 }
 
 impl Plan {
@@ -385,6 +387,9 @@ impl Plan {
         }
         if self.fields.contains(&AnalysisTreeStandardField::FitNdf) {
             columns.set_item("kinfit_ndf", "uint32")?;
+        }
+        if self.generated_entries.is_some() {
+            columns.set_item(GENERATED_SOURCE_ENTRY, "uint64")?;
         }
         schema.set_item("columns", columns)?;
         Ok(schema)
@@ -421,12 +426,40 @@ pub(crate) fn read_analysis_tree(
     schema: &AnalysisTreeSchema,
     tree: Option<&str>,
 ) -> PyResult<DatasetResult> {
+    analysis_tree_dataset(py, path, schema, tree, None)
+}
+
+pub(super) fn analysis_tree_dataset(
+    py: Python<'_>,
+    path: PathBuf,
+    schema: &AnalysisTreeSchema,
+    tree: Option<&str>,
+    generated_entries: Option<Vec<u64>>,
+) -> PyResult<DatasetResult> {
     let path = std::fs::canonicalize(&path)
         .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
     let read_target = schema
         .standard_fields
         .contains(&AnalysisTreeStandardField::TargetCenterZ);
     let root = RootTree::open(py, &path, tree, read_target)?;
+    if let Some(entries) = &generated_entries {
+        if entries.len() as u64 != root.entries {
+            return Err(invalid(format!(
+                "{} ({}): accepted entry count changed during MC linking",
+                path.display(),
+                root.name
+            )));
+        }
+        if schema
+            .p4s
+            .iter()
+            .any(|(name, _)| name == GENERATED_SOURCE_ENTRY)
+        {
+            return Err(invalid(format!(
+                "{GENERATED_SOURCE_ENTRY:?} is reserved for MC linking"
+            )));
+        }
+    }
     let branches = root.branches(py)?;
     for required in [RUN, EVENT, COMBOS, BEAM_INDEX] {
         if !branches.contains(required) {
@@ -462,6 +495,7 @@ pub(crate) fn read_analysis_tree(
         fields: standard_fields(&branches, target_z, &schema.standard_fields),
         need_beam_count: branches.contains(BEAMS),
         target_z,
+        generated_entries,
     });
     drop(root);
     let options = PyDict::new(py);
@@ -660,7 +694,7 @@ impl AnalysisBatches {
     }
 
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let mut rows = Vec::with_capacity(self.chunk_size);
+        let mut rows = Vec::new();
         while rows.len() < self.chunk_size {
             rows.extend(self.pending.by_ref().take(self.chunk_size - rows.len()));
             if rows.len() == self.chunk_size || self.entry == self.plan.entries {
@@ -757,6 +791,15 @@ fn batch<'py>(py: Python<'py>, plan: &Plan, rows: &[Row]) -> PyResult<Bound<'py,
             "kinfit_ndf",
             rows.iter()
                 .map(|row| row.ndf)
+                .collect::<Vec<_>>()
+                .into_pyarray(py),
+        )?;
+    }
+    if let Some(entries) = &plan.generated_entries {
+        columns.set_item(
+            GENERATED_SOURCE_ENTRY,
+            rows.iter()
+                .map(|row| entries[row.entry as usize])
                 .collect::<Vec<_>>()
                 .into_pyarray(py),
         )?;
