@@ -266,13 +266,30 @@ impl LuminosityQuery {
             substitutions,
             complete: true,
         };
-        let provenance = LuminosityProvenance {
+        let provenance = self.provenance(rcdb_source, ccdb_source, resolved, source_opened_at);
+        Ok(LuminosityResult {
+            histograms,
+            counting_errors,
+            target_density_shifts,
+            provenance,
+            report,
+        })
+    }
+
+    fn provenance(
+        &self,
+        rcdb_source: String,
+        ccdb_source: String,
+        resolved_reconstruction: BTreeMap<RunPeriod, RESTVersionContext>,
+        calibration_default_as_of: DateTime<Utc>,
+    ) -> LuminosityProvenance {
+        LuminosityProvenance {
             runs: self.runs.provenance().clone(),
             rcdb_source,
             ccdb_source,
             requested_reconstruction: self.reconstruction.clone(),
-            resolved_reconstruction: resolved,
-            calibration_default_as_of: source_opened_at,
+            resolved_reconstruction,
+            calibration_default_as_of,
             procedure_version: LUMINOSITY_PROCEDURE_VERSION,
             procedure_status: "canonical",
             references: LUMINOSITY_REFERENCES.to_vec(),
@@ -282,14 +299,7 @@ impl LuminosityQuery {
             missing_policy: self.policy,
             coherent_peak: self.coherent_peak,
             polarized: self.polarized,
-        };
-        Ok(LuminosityResult {
-            histograms,
-            counting_errors,
-            target_density_shifts,
-            provenance,
-            report,
-        })
+        }
     }
 }
 
