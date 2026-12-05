@@ -49,6 +49,27 @@ def test_pawian_dataset_round_trip(tmp_path):
     assert len(data) == 1
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_pawian_late_failure_leaves_destination_untouched(tmp_path, existing):
+    path = tmp_path / "events.dat"
+    if existing:
+        path.write_bytes(b"existing output")
+    data = laddu.Dataset.from_arrays(
+        p4s={"final_1": np.array([[2.0, 0.0, 0.0, 1.0]] * 2)},
+        scalars={
+            "polarization_fraction": np.array([0.4, 1.5]),
+            "polarization_angle": np.array([0.25, 0.25]),
+        },
+    )
+
+    with pytest.raises(RuntimeError, match="invalid polarization value"):
+        gluex.io.write_pawian(data, path, particles=1, polarization=True, chunk_size=1)
+
+    assert list(tmp_path.iterdir()) == ([path] if existing else [])
+    if existing:
+        assert path.read_bytes() == b"existing output"
+
+
 @pytest.mark.parametrize("particles", [1, 2])
 def test_fsroot_dataset_round_trip(tmp_path, particles):
     path = tmp_path / "events.root"

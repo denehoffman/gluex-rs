@@ -29,7 +29,7 @@ use laddu::{
     prelude::LadduDataResult,
 };
 use oxyroot::{ReaderTree, RootFile, StateCallBack, WriterTree};
-use tempfile::TempPath;
+use tempfile::{NamedTempFile, TempPath};
 
 fn proton_mass() -> f64 {
     laddu::physics::quantum::builtin::baryons::PROTON
@@ -70,8 +70,25 @@ impl FinalStateSpec {
 fn source_error(message: impl std::fmt::Display) -> LadduDataError {
     LadduDataError::Source(message.to_string())
 }
-fn sink_error(message: impl std::fmt::Display) -> LadduDataError {
+pub(crate) fn sink_error(message: impl std::fmt::Display) -> LadduDataError {
     LadduDataError::Sink(message.to_string())
+}
+
+pub(crate) fn stage_output(path: &Path, prefix: &str) -> std::io::Result<NamedTempFile> {
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut staging = tempfile::Builder::new();
+    staging.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Match File::create, subject to umask.
+        staging.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    staging.tempfile_in(parent)
 }
 
 fn batches(
@@ -760,9 +777,15 @@ pub struct PawianSink {
     polarization: bool,
     order: PawianOrder,
     unit: PawianUnit,
-    writer: Option<BufWriter<File>>,
+    writing: Option<PawianWrite>,
     indices: Vec<usize>,
     polarization_indices: Option<[usize; 2]>,
+}
+
+struct PawianWrite {
+    writer: BufWriter<File>,
+    temporary: TempPath,
+    schema: Arc<Schema>,
 }
 
 impl PawianSink {
@@ -776,7 +799,7 @@ impl PawianSink {
             polarization: false,
             order: PawianOrder::default(),
             unit: PawianUnit::default(),
-            writer: None,
+            writing: None,
             indices: vec![],
             polarization_indices: None,
         }
@@ -801,45 +824,18 @@ impl PawianSink {
         self.unit = unit;
         self
     }
-}
 
-impl EventSink for PawianSink {
-    fn begin(&mut self, schema: Arc<Schema>, _plan: WritePlan) -> LadduDataResult<()> {
-        self.indices = self
-            .final_state_names
-            .iter()
-            .map(|name| {
-                schema
-                    .p4_index(name)
-                    .ok_or_else(|| sink_error(format!("missing four-vector {name}")))
-            })
-            .collect::<LadduDataResult<_>>()?;
-        self.polarization_indices = if self.polarization {
-            Some(
-                ["polarization_fraction", "polarization_angle"]
-                    .map(|name| {
-                        schema
-                            .scalar_index(name)
-                            .ok_or_else(|| sink_error(format!("missing scalar {name}")))
-                    })
-                    .into_iter()
-                    .collect::<LadduDataResult<Vec<_>>>()?
-                    .try_into()
-                    .unwrap(),
-            )
-        } else {
-            None
-        };
-        self.writer = Some(BufWriter::new(
-            File::create(&self.path).map_err(sink_error)?,
-        ));
-        Ok(())
-    }
-    fn write_batch(&mut self, batch: &EventBatch) -> LadduDataResult<()> {
-        let writer = self
-            .writer
+    fn write_events(&mut self, batch: &EventBatch) -> LadduDataResult<()> {
+        let writing = self
+            .writing
             .as_mut()
             .ok_or_else(|| sink_error("Pawian sink has not begun"))?;
+        if writing.schema.as_ref() != batch.schema().as_ref() {
+            return Err(sink_error(
+                "Pawian batch schema differs from the sink schema",
+            ));
+        }
+        let writer = &mut writing.writer;
         for event in batch.iter() {
             if self.weights {
                 writeln!(writer, "{}", event.weight()).map_err(sink_error)?;
@@ -875,14 +871,73 @@ impl EventSink for PawianSink {
         }
         Ok(())
     }
-    fn finish(&mut self) -> LadduDataResult<()> {
-        if let Some(mut writer) = self.writer.take() {
-            writer.flush().map_err(sink_error)?;
+}
+
+impl EventSink for PawianSink {
+    fn begin(&mut self, schema: Arc<Schema>, _plan: WritePlan) -> LadduDataResult<()> {
+        if self.writing.is_some() {
+            return Err(sink_error("Pawian sink has already begun"));
         }
+        self.indices = self
+            .final_state_names
+            .iter()
+            .map(|name| {
+                schema
+                    .p4_index(name)
+                    .ok_or_else(|| sink_error(format!("missing four-vector {name}")))
+            })
+            .collect::<LadduDataResult<_>>()?;
+        self.polarization_indices = if self.polarization {
+            Some(
+                ["polarization_fraction", "polarization_angle"]
+                    .map(|name| {
+                        schema
+                            .scalar_index(name)
+                            .ok_or_else(|| sink_error(format!("missing scalar {name}")))
+                    })
+                    .into_iter()
+                    .collect::<LadduDataResult<Vec<_>>>()?
+                    .try_into()
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        let (file, temporary) = stage_output(&self.path, ".gluex-pawian-")
+            .map_err(sink_error)?
+            .into_parts();
+        self.writing = Some(PawianWrite {
+            writer: BufWriter::new(file),
+            temporary,
+            schema,
+        });
         Ok(())
     }
+    fn write_batch(&mut self, batch: &EventBatch) -> LadduDataResult<()> {
+        let result = self.write_events(batch);
+        if result.is_err() {
+            self.writing.take();
+        }
+        result
+    }
+    fn finish(&mut self) -> LadduDataResult<()> {
+        let PawianWrite {
+            mut writer,
+            temporary,
+            ..
+        } = self
+            .writing
+            .take()
+            .ok_or_else(|| sink_error("Pawian sink has not begun"))?;
+        let flushed = writer.flush();
+        drop(writer);
+        flushed.map_err(sink_error)?;
+        temporary
+            .persist(&self.path)
+            .map_err(|error| sink_error(error.error))
+    }
     fn abort(&mut self) -> LadduDataResult<()> {
-        self.writer.take();
+        self.writing.take();
         Ok(())
     }
 }
@@ -961,22 +1016,7 @@ impl EventSink for FsRootSink {
                     .ok_or_else(|| sink_error(format!("missing four-vector {name}")))
             })
             .collect::<LadduDataResult<Vec<_>>>()?;
-        let parent = self
-            .path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let mut staging = tempfile::Builder::new();
-        staging.prefix(".gluex-fsroot-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            // Match the creation mode of oxyroot's File::create, subject to umask.
-            staging.permissions(std::fs::Permissions::from_mode(0o666));
-        }
-        let temporary = staging
-            .tempfile_in(parent)
+        let temporary = stage_output(&self.path, ".gluex-fsroot-")
             .map_err(sink_error)?
             .into_temp_path();
         let (batches, incoming) = mpsc::sync_channel(0);
