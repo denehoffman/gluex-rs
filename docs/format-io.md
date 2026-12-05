@@ -32,6 +32,8 @@ FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momen
 
 FSRoot export writes the beam four-vector, one or more final-state four-vectors, and the weight. In FSRoot, calculate squared invariant masses from the four-vectors using expressions like `MASS2(1,2)` for the first two final-state particles.
 
+The FSRoot writer streams batches to a temporary file beside the destination. Set `chunk_size=` on `write_fsroot()` or `fsroot_sink()` to control the number of events passed in each batch. Each writer processes one batch at a time, and oxyroot retains basket buffers and metadata. Each destination file is replaced atomically after its tree has been finalized.
+
 Pawian accepts finite signed weights. For a nonfinite weight or four-momentum component, the reader reports the file, zero-based event index, and field. Momentum errors also name the final-state slot.
 
 The Pawian reader decodes successive batches of up to 4,096 events and honors smaller requested batch sizes. Whitespace separates fields, so an event may span lines and a line may contain several events. Use `cache="streaming"` and pass `chunk_size=` to `data.batches()` to control the batches you consume. An incomplete or malformed event raises when the reader reaches its batch.
@@ -141,4 +143,4 @@ if execution.rank == 0:
 mpiexec -n 2 python convert_events.py
 ```
 
-`output="auto"` writes one file per rank. With `output="single"`, rank zero receives a stream of batches and writes one file. The gluex-rs readers use laddu's generic row or contiguous partitioning, which scans the input on each rank. AmpTools and FSRoot sources load a complete file per traversal, and the FSRoot sink buffers rows until it writes the ROOT file.
+`output="auto"` writes one file per rank. With `output="single"`, rank zero receives a stream of batches and writes one file. The gluex-rs readers use laddu's generic row or contiguous partitioning, which scans the input on each rank. AmpTools and FSRoot sources load a complete file per traversal.
