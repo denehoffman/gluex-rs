@@ -84,6 +84,8 @@ acc, gen = gluex.io.read_linked_mc(
 )
 ```
 
+**First MC linking implementation.** Both match policies scan ROOT source entries eagerly, then use the existing readers to stream output. Each accepted combo carries `generated_source_entry`, which refers to `source_entry` in the thrown dataset. Truth matching compares the full stored product list by PDG ID and four-vector. It accommodates reordered identical particles and rejects ambiguous or reused generated parents. [Usage](format-io.md#link-accepted-and-thrown-mc)
+
 **Approved Thrown Tree schema.** Use a `ThrownTreeSchema` with named output slots and typed particle selectors. For otherwise identical selectors, assign the matching particles in stored array order to the slots in schema order and require exactly the declared number of matches. Treat those slots as interchangeable. Use stored parent links or an explicit physics selection when the analysis needs to distinguish particles. Native Thrown Trees store an event-local particle list and parent indices, so validate the declared or suggested topology against the input. [GlueX thrown tree format](https://halldweb.jlab.org/wiki/index.php/Analysis_TTreeFormat#Thrown_Products)
 
 **First Thrown Tree reader.** `read_thrown_tree()` uses the same uproot backend as the Analysis Tree reader. `ThrownTreeP4.beam()` selects the stored beam four-vector and `ThrownTreeP4.particle()` matches a `gluex.Particle` by PDG ID. A selector can name another slot as its parent. Each row retains the run, event, source entry, and any stored MC weight. The first reader takes an explicit schema. [Usage](format-io.md#gluex-thrown-trees)

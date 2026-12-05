@@ -8,6 +8,7 @@ mod execution;
 mod generation;
 mod io;
 mod lumi;
+mod mc_link;
 mod raw;
 mod rcdb;
 mod root_tree;

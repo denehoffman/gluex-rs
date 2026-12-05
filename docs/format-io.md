@@ -88,6 +88,27 @@ If you declare one slot and two particles match it, the reader reports an ambigu
 
 The reader streams one row per event and preserves `run_number`, `event_number`, and zero-based `source_entry` as exact integers. It uses `MCWeight` when present and unit weights otherwise. As with Analysis Trees, omit `tree=` when the file contains a single `TTree`. Use `inspect_tree(path).has_thrown_kinematics` to check for the event-local particle branches.
 
+## Link accepted and thrown MC
+
+Pass the Analysis Tree and Thrown Tree schemas to `read_linked_mc()` to get two datasets, accepted first. By default, matching uses `(run_number, event_number)` and requires those keys to be unique within each input.
+
+```python
+import gluex
+
+accepted, thrown = gluex.io.read_linked_mc(
+    accepted="accepted.root",
+    thrown="thrown.root",
+    accepted_schema=accepted_schema,
+    thrown_schema=thrown_schema,
+)
+```
+
+Each accepted combination has a `uint64` column named `generated_source_entry`. Its value is the matching row's `source_entry` in the selected Thrown Tree. Multiple combinations from the same accepted entry share that value. Both datasets retain their own `source_entry`, and the thrown dataset contains every generated event.
+
+If a production merged subfiles with overlapping event numbers, pass `match_by=gluex.io.MCMatch.by_truth_kinematics()`. That compares the stored thrown products among candidates with the same run and event numbers. It matches four-vectors by PDG ID and allows identical particles to appear in different orders. Per component, the tolerance is `1e-5` GeV plus `1e-6` times the magnitude of the generated component. Matching uses the embedded truth independently of the four-vectors you choose for output.
+
+Matching runs before either dataset is returned and raises an error if an accepted entry has no unique generated parent. The output datasets then stream normally. Pass `accepted_tree=` or `thrown_tree=` for inputs with multiple TTrees.
+
 ## Distributed I/O with MPI
 
 Install an MPI implementation and its development headers, then add the optional laddu MPI backend to the same Python environment as gluex-rs. The [package metadata](../pyproject.toml) lists the supported laddu versions. [laddu MPI installation](https://github.com/denehoffman/laddu/blob/v0.31.0/docs/installation.md#mpi-installation)

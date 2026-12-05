@@ -9,6 +9,9 @@ pub(crate) mod io {
     #[pymodule_export]
     use super::super::thrown_tree::{ThrownTreeP4, ThrownTreeSchema, read_thrown_tree};
 
+    #[pymodule_export]
+    use super::super::mc_link::{MCMatch, read_linked_mc};
+
     use std::{
         path::PathBuf,
         sync::{Arc, Mutex},
