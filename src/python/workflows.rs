@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use pyo3::{
     prelude::*,
     types::{PyAny, PyDict},
@@ -10,7 +12,7 @@ use super::{
     runs::{PyRunProvenance, PyRunSet},
     tuple::TypedTuple,
 };
-use crate::{LuminosityQuery, LuminosityResult, RunNumber, Workflows};
+use crate::{Id, LuminosityQuery, LuminosityResult, RunNumber, Workflows};
 
 /// Canonical GlueX workflows bound to one source generation.
 #[pyclass(name = "Workflows", module = "gluex", frozen)]
@@ -106,6 +108,18 @@ impl PyLuminosityResult {
     #[getter]
     fn histograms(&self) -> PyFluxHistograms {
         PyFluxHistograms(self.0.histograms().clone())
+    }
+
+    /// Tagged-luminosity counting errors per energy bin, in inverse picobarns.
+    #[getter]
+    fn counting_errors(&self) -> Vec<f64> {
+        self.0.counting_errors().to_vec()
+    }
+
+    /// Per-bin luminosity shifts for a one-sigma increase in each CCDB density assignment.
+    #[getter]
+    fn target_density_shifts(&self) -> BTreeMap<Id, Vec<f64>> {
+        self.0.target_density_shifts().clone()
     }
 
     #[getter]

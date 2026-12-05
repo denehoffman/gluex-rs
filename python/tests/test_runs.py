@@ -75,7 +75,7 @@ def test_runs_facade_between_and_variadic_columns_are_unambiguous() -> None:
     assert gx.runs.select(query).collect().numbers == (2, 3, 4)
     assert gx.runs.select(2, 4).collect().numbers == (2, 4)
     with pytest.raises(TypeError):
-        gx.runs(2)  # ty: ignore[call-non-callable]
+        gx.runs(2)  # ty: ignore[not-callable]
     assert not hasattr(gluex.RunSelection, 'range')
     assert not hasattr(query, 'select')
 

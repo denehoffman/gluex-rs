@@ -83,7 +83,7 @@ fn root_workflow_uses_the_supplied_run_set_without_hidden_approval() {
     assert_eq!(result.report().excluded_runs(), []);
     assert_eq!(
         result.provenance().procedure_version(),
-        "gluex-luminosity-v1"
+        "gluex-luminosity-v2"
     );
     assert_eq!(result.provenance().procedure_status(), "canonical");
     assert!(result.provenance().references().iter().any(|reference| {
@@ -235,7 +235,7 @@ fn fall_2019_override_changes_energy_bin_at_run_72436() {
 }
 
 #[test]
-fn multi_run_workflow_aggregates_independent_run_results() {
+fn multi_run_workflow_treats_distinct_density_assignments_as_independent() {
     let rcdb = fixtures::rcdb();
     let ccdb = fixtures::ccdb();
     rusqlite::Connection::open(ccdb.path())
@@ -291,6 +291,11 @@ fn multi_run_workflow_aggregates_independent_run_results() {
             a.histograms().tagged_luminosity.counts()[bin]
                 + b.histograms().tagged_luminosity.counts()[bin]
         );
+        assert_relative_eq!(
+            combined.histograms().tagged_luminosity.errors()[bin],
+            a.histograms().tagged_luminosity.errors()[bin]
+                .hypot(b.histograms().tagged_luminosity.errors()[bin])
+        );
         let centers_per_density = 1e-24 * AVOGADRO_CONSTANT * 1e-3 * TARGET_LENGTH_CM;
         assert_relative_eq!(
             a.histograms().tagged_luminosity.counts()[bin],
@@ -301,6 +306,42 @@ fn multi_run_workflow_aggregates_independent_run_results() {
             b.histograms().tagged_flux.counts()[bin] * 141.84 * centers_per_density / 1e12
         );
     }
+    assert_eq!(combined.target_density_shifts().len(), 2);
+}
+
+#[test]
+fn shared_density_uncertainty_does_not_average_down_over_runs() {
+    let rcdb = fixtures::rcdb();
+    let ccdb = fixtures::ccdb();
+    let gx = GlueX::open(
+        SourceConfig::sqlite(rcdb.path()),
+        SourceConfig::sqlite(ccdb.path()),
+    )
+    .unwrap();
+    let runs = gx
+        .runs(RunSelection::runs([50_685, 50_697]))
+        .unwrap()
+        .collect()
+        .unwrap();
+    let result = gx
+        .workflows()
+        .luminosity(&runs, reconstruction(), [8.0, 8.5, 9.0])
+        .collect()
+        .unwrap();
+
+    let histograms = result.histograms();
+    let luminosity = histograms.tagged_luminosity.counts()[1];
+    let flux = &histograms.tagged_flux;
+    let counting_error = luminosity * flux.errors()[1] / flux.counts()[1];
+    let density_shift = luminosity * 0.35 / 70.92;
+    assert_relative_eq!(luminosity, 2.0 * TAGGED_LUMINOSITY);
+    assert_relative_eq!(result.counting_errors()[1], counting_error);
+    assert_eq!(result.target_density_shifts().len(), 1);
+    assert_relative_eq!(result.target_density_shifts()[&10008][1], density_shift);
+    assert_relative_eq!(
+        histograms.tagged_luminosity.errors()[1],
+        counting_error.hypot(density_shift)
+    );
 }
 
 #[test]
