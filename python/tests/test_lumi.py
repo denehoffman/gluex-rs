@@ -71,7 +71,7 @@ def test_concise_workflow_navigation_matches_explicit_path() -> None:
     assert 'future' in repr(gx.operations)
     assert 'conversion' in repr(gx.operations)
     with pytest.raises(AttributeError):
-        gx.luminosity(runs, reconstruction=reconstruction, edges=[8.0, 9.0]).collect()  # ty: ignore[unresolved-attribute]
+        gx.luminosity(runs, reconstruction=reconstruction, edges=[8.0, 9.0]).collect()  # ty: ignore[missing-attribute]
 
 
 def test_four_period_reconstruction_mapping_preserves_rest_variations() -> None:

@@ -23,12 +23,12 @@ repos:
         pass_filenames: false
       - id: ruff
         name: ruff
-        entry: ruff check .yamloom.py python
+        entry: uvx ruff@0.17.6 check .yamloom.py python
         language: system
         pass_filenames: false
       - id: ty
         name: ty
-        entry: ty check python/tests
+        entry: uvx ty@1.2.0 check python/tests
         language: system
         pass_filenames: false
       - id: pytest
