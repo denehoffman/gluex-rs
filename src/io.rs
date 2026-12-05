@@ -2,8 +2,8 @@
 //!
 //! All four-vectors use `(E, px, py, pz)` internally. Pawian beam inference
 //! assumes a stationary proton and a massless photon travelling along +z.
-//! Sources currently materialize a file before yielding laddu batches;
-//! FSRoot output likewise buffers events until `finish`.
+//! Pawian reads incrementally. ROOT sources materialize a file before
+//! yielding batches, and FSRoot output buffers events until `finish`.
 
 use std::{
     fs::File,
@@ -16,7 +16,7 @@ use laddu::{
     LadduDataError,
     data::{
         RealVec4,
-        data::{EventBatch, OwnedEvent},
+        data::{EventBatch, EventBatchBuilder, OwnedEvent},
         io::{EventBatchIter, EventSink, EventSource, ReadPlan, SourceCapabilities, WritePlan},
         schema::Schema,
     },
@@ -481,92 +481,69 @@ impl PawianSource {
         Ok(())
     }
 
-    fn read(&self) -> LadduDataResult<Vec<OwnedEvent>> {
-        let reader = BufReader::new(File::open(&self.path).map_err(source_error)?);
-        let mut values = Vec::new();
-        for (line_no, line) in reader.lines().enumerate() {
-            let line = line.map_err(source_error)?;
-            for token in line.split_whitespace() {
-                values.push(token.parse::<f64>().map_err(|_| {
-                    source_error(format!(
-                        "line {}: invalid Pawian number {token}",
-                        line_no + 1
-                    ))
-                })?);
+    fn decode_record(&self, row: usize, record: &[f64]) -> LadduDataResult<OwnedEvent> {
+        let mut offset = 0;
+        let weight = if self.weights {
+            self.require_finite(row, "weight", record[0])?;
+            offset += 1;
+            Some(record[0])
+        } else {
+            None
+        };
+        let scalars = if self.polarization {
+            let fraction = record[offset];
+            let angle = record[offset + 1];
+            offset += 2;
+            if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) || !angle.is_finite() {
+                return Err(source_error(format!("event {row}: invalid polarization")));
             }
-        }
-        let width = usize::from(self.weights)
-            + if self.polarization { 2 } else { 0 }
-            + 4 * self.final_state_names.len();
-        if width == 0 || values.len() % width != 0 {
-            return Err(source_error("Pawian file has an incomplete event"));
-        }
-        let mut events = Vec::new();
-        for (row, record) in values.chunks(width).enumerate() {
-            let mut offset = 0;
-            let weight = if self.weights {
-                self.require_finite(row, "weight", record[0])?;
-                offset += 1;
-                Some(record[0])
-            } else {
-                None
+            vec![fraction, angle]
+        } else {
+            vec![]
+        };
+        let scale = match self.unit {
+            PawianUnit::GeV => 1.0,
+            PawianUnit::MeV => 0.001,
+        };
+        let mut finals = Vec::new();
+        for (part, particle) in self.final_state_names.iter().enumerate() {
+            let q = &record[offset + part * 4..offset + part * 4 + 4];
+            let (e, px, py, pz) = match self.order {
+                PawianOrder::PxPyPzE => (q[3], q[0], q[1], q[2]),
+                PawianOrder::EPxPyPz => (q[0], q[1], q[2], q[3]),
             };
-            let scalars = if self.polarization {
-                let fraction = record[offset];
-                let angle = record[offset + 1];
-                offset += 2;
-                if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) || !angle.is_finite() {
-                    return Err(source_error(format!("event {row}: invalid polarization")));
-                }
-                vec![fraction, angle]
-            } else {
-                vec![]
-            };
-            let scale = match self.unit {
-                PawianUnit::GeV => 1.0,
-                PawianUnit::MeV => 0.001,
-            };
-            let mut finals = Vec::new();
-            for (part, particle) in self.final_state_names.iter().enumerate() {
-                let q = &record[offset + part * 4..offset + part * 4 + 4];
-                let (e, px, py, pz) = match self.order {
-                    PawianOrder::PxPyPzE => (q[3], q[0], q[1], q[2]),
-                    PawianOrder::EPxPyPz => (q[0], q[1], q[2], q[3]),
-                };
-                for (component, value) in [("E", e), ("Px", px), ("Py", py), ("Pz", pz)] {
-                    self.require_finite(
-                        row,
-                        format_args!("particle {particle:?} component {component}"),
-                        value,
-                    )?;
-                }
-                finals.push(RealVec4::new(e * scale, px * scale, py * scale, pz * scale));
+            for (component, value) in [("E", e), ("Px", px), ("Py", py), ("Pz", pz)] {
+                self.require_finite(
+                    row,
+                    format_args!("particle {particle:?} component {component}"),
+                    value,
+                )?;
             }
-            let energy: f64 = finals.iter().map(|v| v.e()).sum::<f64>() - proton_mass();
-            let px: f64 = finals.iter().map(|v| v.px()).sum();
-            let py: f64 = finals.iter().map(|v| v.py()).sum();
-            let pz: f64 = finals.iter().map(|v| v.pz()).sum();
-            if !energy.is_finite()
-                || energy <= 0.0
-                || px.abs() > KINEMATIC_TOLERANCE
-                || py.abs() > KINEMATIC_TOLERANCE
-                || (energy - pz).abs() > KINEMATIC_TOLERANCE
-            {
-                return Err(source_error(format!(
-                    "event {row}: final state is inconsistent with a z-axis photon and stationary proton (tolerance {KINEMATIC_TOLERANCE} GeV)"
-                )));
-            }
-            let mut p4s = vec![
-                RealVec4::new(energy, 0.0, 0.0, energy),
-                RealVec4::new(proton_mass(), 0.0, 0.0, 0.0),
-            ];
-            p4s.extend(finals);
-            events.push(match weight {
-                Some(weight) => OwnedEvent::weighted(p4s, scalars, weight),
-                None => OwnedEvent::new(p4s, scalars),
-            });
+            finals.push(RealVec4::new(e * scale, px * scale, py * scale, pz * scale));
         }
-        Ok(events)
+        let energy: f64 = finals.iter().map(|v| v.e()).sum::<f64>() - proton_mass();
+        let px: f64 = finals.iter().map(|v| v.px()).sum();
+        let py: f64 = finals.iter().map(|v| v.py()).sum();
+        let pz: f64 = finals.iter().map(|v| v.pz()).sum();
+        if !energy.is_finite()
+            || energy <= 0.0
+            || px.abs() > KINEMATIC_TOLERANCE
+            || py.abs() > KINEMATIC_TOLERANCE
+            || (energy - pz).abs() > KINEMATIC_TOLERANCE
+        {
+            return Err(source_error(format!(
+                "event {row}: final state is inconsistent with a z-axis photon and stationary proton (tolerance {KINEMATIC_TOLERANCE} GeV)"
+            )));
+        }
+        let mut p4s = vec![
+            RealVec4::new(energy, 0.0, 0.0, energy),
+            RealVec4::new(proton_mass(), 0.0, 0.0, 0.0),
+        ];
+        p4s.extend(finals);
+        Ok(match weight {
+            Some(weight) => OwnedEvent::weighted(p4s, scalars, weight),
+            None => OwnedEvent::new(p4s, scalars),
+        })
     }
 }
 
@@ -582,8 +559,189 @@ impl EventSource for PawianSource {
             self.weights,
         )?))
     }
+    fn capabilities(&self) -> SourceCapabilities {
+        SourceCapabilities {
+            streaming: true,
+            ..SourceCapabilities::default()
+        }
+    }
+
     fn batches(&self, plan: ReadPlan) -> LadduDataResult<EventBatchIter> {
-        batches(self.schema()?, self.read()?, plan.chunk_size)
+        let file = File::open(&self.path)
+            .map_err(|error| source_error(format!("{}: {error}", self.path.display())))?;
+        Ok(Box::new(PawianBatches::new(
+            self,
+            BufReader::new(file),
+            plan.chunk_size,
+        )?))
+    }
+}
+
+const PAWIAN_BATCH_ROWS: usize = 4096;
+
+struct PawianBatches<R> {
+    source: PawianSource,
+    tokens: PawianTokens<R>,
+    schema: Arc<Schema>,
+    record: Vec<f64>,
+    width: usize,
+    row: usize,
+    batch_size: usize,
+    finished: bool,
+}
+
+impl<R: BufRead> PawianBatches<R> {
+    fn new(source: &PawianSource, reader: R, chunk_size: Option<usize>) -> LadduDataResult<Self> {
+        let width = usize::from(source.weights)
+            + if source.polarization { 2 } else { 0 }
+            + 4 * source.final_state_names.len();
+        if width == 0 {
+            return Err(source_error(format!(
+                "{}: Pawian file has an incomplete event",
+                source.path.display()
+            )));
+        }
+        Ok(Self {
+            source: source.clone(),
+            tokens: PawianTokens::new(reader),
+            schema: source.schema()?,
+            record: Vec::with_capacity(width),
+            width,
+            row: 0,
+            batch_size: chunk_size
+                .unwrap_or(PAWIAN_BATCH_ROWS)
+                .clamp(1, PAWIAN_BATCH_ROWS),
+            finished: false,
+        })
+    }
+
+    fn read_event(&mut self) -> LadduDataResult<Option<OwnedEvent>> {
+        self.record.clear();
+        for _ in 0..self.width {
+            let Some((line, token)) = self.tokens.next_token().map_err(|error| {
+                source_error(format!(
+                    "{}: event {}: {error}",
+                    self.source.path.display(),
+                    self.row,
+                ))
+            })?
+            else {
+                if self.record.is_empty() {
+                    return Ok(None);
+                }
+                return Err(source_error(format!(
+                    "{}: event {}: Pawian file has an incomplete event, expected {} fields, found {}",
+                    self.source.path.display(),
+                    self.row,
+                    self.width,
+                    self.record.len(),
+                )));
+            };
+            self.record.push(token.parse().map_err(|_| {
+                source_error(format!(
+                    "{}: event {}, line {line}: invalid Pawian number {token}",
+                    self.source.path.display(),
+                    self.row,
+                ))
+            })?);
+        }
+        self.source.decode_record(self.row, &self.record).map(Some)
+    }
+
+    fn read_batch(&mut self) -> LadduDataResult<Option<EventBatch>> {
+        let mut batch = EventBatchBuilder::new(Arc::clone(&self.schema));
+        let first_row = self.row;
+        for _ in 0..self.batch_size {
+            let Some(event) = self.read_event()? else {
+                self.finished = true;
+                break;
+            };
+            batch.push_event(event)?;
+            self.row += 1;
+        }
+        if self.row == first_row {
+            return Ok(None);
+        }
+        batch.finish().map(Some)
+    }
+}
+
+impl<R: BufRead> Iterator for PawianBatches<R> {
+    type Item = LadduDataResult<EventBatch>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+        let next = self.read_batch();
+        self.finished |= next.is_err();
+        next.transpose()
+    }
+}
+
+// A line may hold any number of events. Decode UTF-8 incrementally so we can
+// preserve Unicode whitespace without buffering the rest of the current line.
+struct PawianTokens<R> {
+    bytes: std::io::Bytes<R>,
+    token: String,
+    line: usize,
+}
+
+impl<R: BufRead> PawianTokens<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            bytes: reader.bytes(),
+            token: String::new(),
+            line: 1,
+        }
+    }
+
+    fn next_token(&mut self) -> std::io::Result<Option<(usize, &str)>> {
+        self.token.clear();
+        let line = loop {
+            let Some(character) = self.read_char()? else {
+                return Ok(None);
+            };
+            if !character.is_whitespace() {
+                self.token.push(character);
+                break self.line;
+            }
+        };
+        while let Some(character) = self.read_char()? {
+            if character.is_whitespace() {
+                break;
+            }
+            self.token.push(character);
+        }
+        Ok(Some((line, &self.token)))
+    }
+
+    fn read_char(&mut self) -> std::io::Result<Option<char>> {
+        let Some(first) = self.bytes.next().transpose()? else {
+            return Ok(None);
+        };
+        if first.is_ascii() {
+            self.line += usize::from(first == b'\n');
+            return Ok(Some(char::from(first)));
+        }
+        let invalid_utf8 = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("line {}: invalid UTF-8 in Pawian input", self.line),
+            )
+        };
+        let width = match first {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return Err(invalid_utf8()),
+        };
+        let mut bytes = [first, 0, 0, 0];
+        for byte in &mut bytes[1..width] {
+            *byte = self.bytes.next().transpose()?.ok_or_else(invalid_utf8)?;
+        }
+        let text = std::str::from_utf8(&bytes[..width]).map_err(|_| invalid_utf8())?;
+        Ok(text.chars().next())
     }
 }
 
@@ -944,7 +1102,12 @@ mod tests {
                     std::fs::write(&path, format!("{valid_record}\n{}\n", serialize(&invalid)))
                         .map_err(source_error)?;
                     let error = source
-                        .batches(ReadPlan::default())
+                        .batches(ReadPlan {
+                            chunk_size: Some(1),
+                            ..ReadPlan::default()
+                        })?
+                        .nth(1)
+                        .expect("second Pawian event should produce a result")
                         .err()
                         .expect("nonfinite Pawian value should be rejected")
                         .to_string();
@@ -959,6 +1122,46 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pawian_reads_only_a_buffer_ahead_of_the_requested_batch() -> LadduDataResult<()> {
+        use std::{cell::Cell, io::Read};
+
+        struct MeasuredRead<'a> {
+            remaining: &'a [u8],
+            bytes_read: &'a Cell<usize>,
+        }
+
+        impl Read for MeasuredRead<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let read = self.remaining.read(buffer)?;
+                self.bytes_read.set(self.bytes_read.get() + read);
+                Ok(read)
+            }
+        }
+
+        let energy = proton_mass() + 1.0;
+        let first = format!("0 0\n1 {energy}");
+        let separator = '\u{2003}';
+        let mut input = first.clone();
+        input.push_str(&format!("{separator}0 0 1 {energy}").repeat(10_000));
+        let bytes_read = Cell::new(0);
+        let capacity = 7;
+        let reader = BufReader::with_capacity(
+            capacity,
+            MeasuredRead {
+                remaining: input.as_bytes(),
+                bytes_read: &bytes_read,
+            },
+        );
+        let source = PawianSource::new("events.dat", 1);
+        let mut batches = PawianBatches::new(&source, reader, Some(1))?;
+        assert_eq!(bytes_read.get(), 0);
+        assert_eq!(batches.next().unwrap()?.len(), 1);
+        assert!(bytes_read.get() <= first.len() + separator.len_utf8() + capacity);
+        assert_eq!(batches.next().unwrap()?.len(), 1);
         Ok(())
     }
 

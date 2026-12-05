@@ -32,6 +32,8 @@ FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momen
 
 Pawian accepts finite signed weights. For a nonfinite weight or four-momentum component, the reader reports the file, zero-based event index, and field. Momentum errors also name the final-state slot.
 
+The Pawian reader decodes successive batches of up to 4,096 events and honors smaller requested batch sizes. Whitespace separates fields, so an event may span lines and a line may contain several events. Use `cache="streaming"` and pass `chunk_size=` to `data.batches()` to control the batches you consume. An incomplete or malformed event raises when the reader reaches its batch.
+
 ## GlueX Analysis Trees
 
 Install `gluex-rs[root-io]` to enable the uproot-backed reader. The reader works without CERN ROOT or PyROOT. Inspect the tree to see its branches, particle slots, and available measured and fitted four-vectors. Then declare the four-vectors you want in the output.
