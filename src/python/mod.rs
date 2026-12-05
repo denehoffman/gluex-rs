@@ -10,8 +10,10 @@ mod io;
 mod lumi;
 mod raw;
 mod rcdb;
+mod root_tree;
 mod runs;
 mod session;
+mod thrown_tree;
 mod tuple;
 mod workflows;
 

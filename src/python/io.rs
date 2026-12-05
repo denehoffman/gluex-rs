@@ -6,6 +6,9 @@ pub(crate) mod io {
         AnalysisTreeStandardField, inspect_tree, read_analysis_tree,
     };
 
+    #[pymodule_export]
+    use super::super::thrown_tree::{ThrownTreeP4, ThrownTreeSchema, read_thrown_tree};
+
     use std::{
         path::PathBuf,
         sync::{Arc, Mutex},

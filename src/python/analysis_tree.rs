@@ -1,14 +1,18 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     vec,
 };
 
 use numpy::{IntoPyArray, ndarray::Array2};
-use pyo3::{exceptions::PyValueError, ffi::c_str, prelude::*, sync::PyOnceLock, types::PyDict};
+use pyo3::{prelude::*, types::PyDict};
 
-use super::io::io::DatasetResult;
+use super::{
+    io::io::DatasetResult,
+    root_tree::{Entry, RootTree, TreeScan, invalid, lorentz_vector},
+    thrown_tree::has_thrown_kinematics,
+};
 
 const RUN: &str = "RunNumber";
 const EVENT: &str = "EventNumber";
@@ -19,7 +23,6 @@ const CHI2: &str = "ChiSq_KinFit";
 const NDF: &str = "NDF_KinFit";
 const RF: &str = "RFTime_Measured";
 const BEAM_X4: &str = "Beam__X4_Measured";
-const ENTRIES_PER_READ: u64 = 1024;
 const IDS: [(&str, &str); 5] = [
     ("run_number", "uint32"),
     ("event_number", "uint64"),
@@ -27,10 +30,6 @@ const IDS: [(&str, &str); 5] = [
     ("combo_index", "uint32"),
     ("beam_index", "uint32"),
 ];
-
-fn invalid(message: impl Into<String>) -> PyErr {
-    PyValueError::new_err(message.into())
-}
 
 /// A four-vector branch, optionally reached through a per-combination index branch.
 #[pyclass(module = "gluex.io", frozen, skip_from_py_object)]
@@ -217,6 +216,9 @@ pub(crate) struct AnalysisTreeInspection {
     available_standard_fields: Vec<AnalysisTreeStandardField>,
     #[pyo3(get)]
     target_center_z: Option<f64>,
+    /// Whether the tree supplies event-local thrown particles and their four-vectors.
+    #[pyo3(get)]
+    has_thrown_kinematics: bool,
     particles: BTreeMap<String, AnalysisTreeParticle>,
 }
 
@@ -236,135 +238,6 @@ impl AnalysisTreeInspection {
             .iter()
             .map(|(name, slot)| Ok((name.clone(), Py::new(py, slot.clone())?)))
             .collect()
-    }
-}
-
-struct RootTree {
-    file: Py<PyAny>,
-    tree: Py<PyAny>,
-    name: String,
-    tree_names: Vec<String>,
-    entries: u64,
-}
-
-impl Drop for RootTree {
-    fn drop(&mut self) {
-        let _ = Python::try_attach(|py| self.file.bind(py).call_method0("close").map(|_| ()));
-    }
-}
-
-fn analysis_root(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
-    static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
-    let module = MODULE.get_or_try_init(py, || {
-        PyModule::from_code(
-            py,
-            c_str!(include_str!("analysis_root.py")),
-            c"gluex/_analysis_root.py",
-            c"gluex._analysis_root",
-        )
-        .map(Bound::unbind)
-    })?;
-    Ok(module.bind(py))
-}
-
-impl RootTree {
-    fn open(py: Python<'_>, path: &Path, tree: Option<&str>, user_info: bool) -> PyResult<Self> {
-        let file = analysis_root(py)?
-            .call_method1("open_file", (path, user_info))
-            .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
-        let result = Self::select_tree(&file, tree)
-            .map_err(|error| invalid(format!("{}: {error}", path.display())));
-        if result.is_err() {
-            let _ = file.call_method0("close");
-        }
-        let (tree, name, tree_names, entries) = result?;
-        Ok(Self {
-            file: file.unbind(),
-            tree,
-            name,
-            tree_names,
-            entries,
-        })
-    }
-
-    fn select_tree(
-        file: &Bound<'_, PyAny>,
-        tree: Option<&str>,
-    ) -> PyResult<(Py<PyAny>, String, Vec<String>, u64)> {
-        let options = PyDict::new(file.py());
-        options.set_item("recursive", false)?;
-        options.set_item("cycle", false)?;
-        let classnames: BTreeMap<String, String> = file
-            .call_method("classnames", (), Some(&options))?
-            .extract()?;
-        let tree_names: Vec<_> = classnames
-            .into_iter()
-            .filter_map(|(name, class)| (class == "TTree").then_some(name))
-            .collect();
-        let name = match (tree, tree_names.as_slice()) {
-            (Some(name), _) => name.to_owned(),
-            (None, [name]) => name.clone(),
-            (None, []) => return Err(invalid("file has no TTree")),
-            (None, _) => {
-                return Err(invalid(format!(
-                    "multiple TTrees: {}. Specify tree=.",
-                    tree_names.join(", ")
-                )));
-            }
-        };
-        let tree = file.call_method1("get", (&name,))?;
-        if tree.is_none() || tree.getattr("classname")?.extract::<String>()? != "TTree" {
-            return Err(invalid(format!(
-                "no TTree {name:?}. Available trees: {}",
-                tree_names.join(", ")
-            )));
-        }
-        let entries = tree.getattr("num_entries")?.extract::<u64>()?;
-        Ok((tree.unbind(), name, tree_names, entries))
-    }
-
-    fn branches(&self, py: Python<'_>) -> PyResult<BTreeSet<String>> {
-        let options = PyDict::new(py);
-        options.set_item("recursive", false)?;
-        let names: Vec<String> = self
-            .tree
-            .bind(py)
-            .call_method("keys", (), Some(&options))?
-            .extract()?;
-        Ok(names.into_iter().collect())
-    }
-
-    fn target_center_z(&self, py: Python<'_>) -> PyResult<Option<f64>> {
-        let text: Option<String> = analysis_root(py)?
-            .call_method1("target_center_z", (self.tree.bind(py),))?
-            .extract()?;
-        let Some(text) = text else {
-            return Ok(None);
-        };
-        text.parse::<f64>()
-            .ok()
-            .filter(|z| z.is_finite())
-            .map(Some)
-            .ok_or_else(|| invalid(format!("invalid Target__CenterZ {text:?}")))
-    }
-
-    fn user_info<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let object = analysis_root(py)?.call_method1("user_info", (self.tree.bind(py), name))?;
-        Ok((!object.is_none()).then_some(object))
-    }
-
-    fn read_block(&self, py: Python<'_>, branches: &[&str], start: u64) -> PyResult<Py<PyDict>> {
-        let stop = start.saturating_add(ENTRIES_PER_READ).min(self.entries);
-        let options = PyDict::new(py);
-        options.set_item("entry_start", start)?;
-        options.set_item("entry_stop", stop)?;
-        options.set_item("library", "np")?;
-        options.set_item("how", py.get_type::<PyDict>())?;
-        let arrays = self
-            .tree
-            .bind(py)
-            .call_method("arrays", (branches,), Some(&options))?;
-        Ok(arrays.cast_into::<PyDict>()?.unbind())
     }
 }
 
@@ -471,6 +344,7 @@ pub(crate) fn inspect_tree(
         name: root.name.clone(),
         tree_names: root.tree_names.clone(),
         entries: root.entries,
+        has_thrown_kinematics: has_thrown_kinematics(&branches),
         branches: branches.into_iter().collect(),
         available_standard_fields,
         target_center_z,
@@ -516,7 +390,7 @@ impl Plan {
         Ok(schema)
     }
 
-    fn selected_branches(&self) -> Vec<&str> {
+    fn selected_branches(&self) -> Vec<String> {
         let mut branches: BTreeSet<&str> = [RUN, EVENT, COMBOS, BEAM_INDEX].into_iter().collect();
         if self.need_beam_count {
             branches.insert(BEAMS);
@@ -526,7 +400,7 @@ impl Plan {
             branches.extend(field.index_branch.as_deref());
         }
         branches.extend(self.fields.iter().filter_map(|field| field.branch()));
-        branches.into_iter().collect()
+        branches.into_iter().map(str::to_owned).collect()
     }
 
     fn context(&self, entry: u64, error: impl std::fmt::Display) -> PyErr {
@@ -630,8 +504,7 @@ impl BatchFactory {
         }
         Ok(AnalysisBatches {
             plan: Arc::clone(&self.0),
-            root: Some(root),
-            block: None,
+            scan: Some(TreeScan::new(root, self.0.selected_branches())),
             entry: 0,
             pending: Vec::new().into_iter(),
             chunk_size: chunk_size.unwrap_or(4096).max(1),
@@ -642,8 +515,7 @@ impl BatchFactory {
 #[pyclass]
 struct AnalysisBatches {
     plan: Arc<Plan>,
-    root: Option<RootTree>,
-    block: Option<Py<PyDict>>,
+    scan: Option<TreeScan>,
     entry: u64,
     pending: vec::IntoIter<Row>,
     chunk_size: usize,
@@ -658,39 +530,6 @@ struct Row {
     p4s: Vec<[f64; 4]>,
     scalars: Vec<f64>,
     ndf: u32,
-}
-
-struct Entry<'a, 'py> {
-    arrays: &'a Bound<'py, PyDict>,
-    offset: usize,
-}
-
-impl<'py> Entry<'_, 'py> {
-    fn value(&self, branch: &str) -> PyResult<Bound<'py, PyAny>> {
-        self.arrays.as_any().get_item(branch)?.get_item(self.offset)
-    }
-
-    fn combo_array(&self, branch: &str, expected: usize) -> PyResult<Bound<'py, PyAny>> {
-        let array = self.value(branch)?;
-        let observed = array.len()?;
-        if observed != expected {
-            return Err(invalid(format!(
-                "{branch} has {observed} values, expected {expected} combinations"
-            )));
-        }
-        Ok(array)
-    }
-}
-
-fn get_vector(array: &Bound<'_, PyAny>, index: usize) -> PyResult<[f64; 4]> {
-    let vector = array.get_item(index)?;
-    let spatial = vector.call_method1("member", ("fP",))?;
-    Ok([
-        vector.call_method1("member", ("fE",))?.extract()?,
-        spatial.call_method1("member", ("fX",))?.extract()?,
-        spatial.call_method1("member", ("fY",))?.extract()?,
-        spatial.call_method1("member", ("fZ",))?.extract()?,
-    ])
 }
 
 fn shared_index(indices: &Bound<'_, PyAny>, combo: usize, limit: Option<usize>) -> PyResult<u32> {
@@ -712,7 +551,7 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
     if n == 0 {
         return Ok(Vec::new());
     }
-    let beam_indices = entry.combo_array(BEAM_INDEX, n)?;
+    let beam_indices = entry.array(BEAM_INDEX, n, "combinations")?;
     let beams = plan
         .need_beam_count
         .then(|| entry.value(BEAMS)?.extract::<usize>())
@@ -737,9 +576,12 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
     for (slot, p4) in &plan.p4s {
         let result = (|| {
             let (vectors, indices) = if let Some(index) = &p4.index_branch {
-                (entry.value(&p4.branch)?, Some(entry.combo_array(index, n)?))
+                (
+                    entry.value(&p4.branch)?,
+                    Some(entry.array(index, n, "combinations")?),
+                )
             } else {
-                (entry.combo_array(&p4.branch, n)?, None)
+                (entry.array(&p4.branch, n, "combinations")?, None)
             };
             let len = vectors.len()?;
             for (combo, row) in rows.iter_mut().enumerate() {
@@ -748,7 +590,9 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
                     None => combo,
                 };
                 row.p4s.push(
-                    get_vector(&vectors, index)
+                    vectors
+                        .get_item(index)
+                        .and_then(|object| lorentz_vector(&object))
                         .map_err(|error| invalid(format!("combination {combo}: {error}")))?,
                 );
             }
@@ -764,13 +608,13 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
         match field {
             FitChi2 | RfTime => {
                 let name = if *field == FitChi2 { CHI2 } else { RF };
-                let values = entry.combo_array(name, n)?;
+                let values = entry.array(name, n, "combinations")?;
                 for (combo, row) in rows.iter_mut().enumerate() {
                     row.scalars.push(values.get_item(combo)?.extract()?);
                 }
             }
             FitNdf => {
-                let values = entry.combo_array(NDF, n)?;
+                let values = entry.array(NDF, n, "combinations")?;
                 for (combo, row) in rows.iter_mut().enumerate() {
                     row.ndf = values.get_item(combo)?.extract()?;
                 }
@@ -788,7 +632,7 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
                             row.combo, row.beam
                         )));
                     }
-                    let vector = get_vector(branch, row.beam as usize)?;
+                    let vector = lorentz_vector(&branch.get_item(row.beam as usize)?)?;
                     if *field == BeamTime {
                         row.scalars.push(vector[0]);
                     } else {
@@ -822,41 +666,25 @@ impl AnalysisBatches {
             if rows.len() == self.chunk_size || self.entry == self.plan.entries {
                 break;
             }
-            let Some(root) = &self.root else {
+            let Some(scan) = &mut self.scan else {
                 break;
             };
-            let offset = self.entry % ENTRIES_PER_READ;
-            if self.block.is_none() || offset == 0 {
-                match root.read_block(py, &self.plan.selected_branches(), self.entry) {
-                    Ok(block) => self.block = Some(block),
-                    Err(error) => {
-                        self.block = None;
-                        self.root = None;
-                        return Err(self.plan.context(self.entry, error));
-                    }
-                }
-            }
-            let block = self.block.as_ref().expect("block loaded above");
-            let entry = Entry {
-                arrays: block.bind(py),
-                offset: offset as usize,
-            };
-            let next = read_entry(&self.plan, &entry, self.entry);
+            let next = scan
+                .entry(py, self.entry)
+                .and_then(|entry| read_entry(&self.plan, &entry, self.entry));
             match next {
                 Ok(decoded) => {
                     self.entry += 1;
                     self.pending = decoded.into_iter();
                 }
                 Err(error) => {
-                    self.block = None;
-                    self.root = None;
+                    self.scan = None;
                     return Err(self.plan.context(self.entry, error));
                 }
             }
         }
         if self.entry == self.plan.entries && self.pending.len() == 0 {
-            self.block = None;
-            self.root = None;
+            self.scan = None;
         }
         if rows.is_empty() {
             return Ok(None);
