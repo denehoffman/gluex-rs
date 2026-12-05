@@ -2,14 +2,20 @@
 //!
 //! All four-vectors use `(E, px, py, pz)` internally. Pawian beam inference
 //! assumes a stationary proton and a massless photon travelling along +z.
-//! Pawian reads incrementally. ROOT sources materialize a file before
-//! yielding batches, and FSRoot output buffers events until `finish`.
+//! Pawian reads and FSRoot writes stream batches. ROOT sources materialize
+//! a file before yielding batches.
 
 use std::{
+    cell::RefCell,
     fs::File,
     io::{BufRead, BufReader, BufWriter, Write},
-    path::PathBuf,
-    sync::Arc,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, JoinHandle},
 };
 
 use laddu::{
@@ -22,7 +28,8 @@ use laddu::{
     },
     prelude::LadduDataResult,
 };
-use oxyroot::{ReaderTree, RootFile, WriterTree};
+use oxyroot::{ReaderTree, RootFile, StateCallBack, WriterTree};
+use tempfile::TempPath;
 
 fn proton_mass() -> f64 {
     laddu::physics::quantum::builtin::baryons::PROTON
@@ -887,9 +894,23 @@ pub struct FsRootSink {
     final_state_names: Vec<String>,
     prefix: String,
     weight_branch: String,
-    schema: Option<Arc<Schema>>,
-    rows: Vec<Vec<RealVec4>>,
-    weights: Vec<f64>,
+    writing: Option<FsRootWrite>,
+}
+
+struct FsRootWrite {
+    schema: Arc<Schema>,
+    batches: SyncSender<EventBatch>,
+    worker: JoinHandle<LadduDataResult<TempPath>>,
+}
+
+impl FsRootWrite {
+    fn join(self) -> LadduDataResult<TempPath> {
+        // Disconnect before joining so the worker can reach end of input.
+        drop(self.batches);
+        self.worker
+            .join()
+            .map_err(|_| sink_error("FSRoot writer thread panicked"))?
+    }
 }
 
 impl FsRootSink {
@@ -902,9 +923,7 @@ impl FsRootSink {
             final_state_names,
             prefix: String::new(),
             weight_branch: "weight".into(),
-            schema: None,
-            rows: vec![],
-            weights: vec![],
+            writing: None,
         }
     }
     /// Select the output tree name.
@@ -926,70 +945,161 @@ impl FsRootSink {
 
 impl EventSink for FsRootSink {
     fn begin(&mut self, schema: Arc<Schema>, _plan: WritePlan) -> LadduDataResult<()> {
+        if self.writing.is_some() {
+            return Err(sink_error("FSRoot sink has already begun"));
+        }
         if self.final_state_names.is_empty() {
             return Err(sink_error(
                 "FSRoot requires at least one final-state vector",
             ));
         }
-        for name in std::iter::once("beam").chain(self.final_state_names.iter().map(String::as_str))
+        let indices = std::iter::once("beam")
+            .chain(self.final_state_names.iter().map(String::as_str))
+            .map(|name| {
+                schema
+                    .p4_index(name)
+                    .ok_or_else(|| sink_error(format!("missing four-vector {name}")))
+            })
+            .collect::<LadduDataResult<Vec<_>>>()?;
+        let parent = self
+            .path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut staging = tempfile::Builder::new();
+        staging.prefix(".gluex-fsroot-");
+        #[cfg(unix)]
         {
-            if schema.p4_index(name).is_none() {
-                return Err(sink_error(format!("missing four-vector {name}")));
-            }
+            use std::os::unix::fs::PermissionsExt;
+
+            // Match the creation mode of oxyroot's File::create, subject to umask.
+            staging.permissions(std::fs::Permissions::from_mode(0o666));
         }
-        self.schema = Some(schema);
-        self.rows.clear();
-        self.weights.clear();
+        let temporary = staging
+            .tempfile_in(parent)
+            .map_err(sink_error)?
+            .into_temp_path();
+        let (batches, incoming) = mpsc::sync_channel(0);
+        let (tree, prefix, weight_branch) = (
+            self.tree.clone(),
+            self.prefix.clone(),
+            self.weight_branch.clone(),
+        );
+        let worker = thread::Builder::new()
+            .name("gluex-fsroot-writer".into())
+            .spawn(move || {
+                write_fsroot_tree(
+                    &temporary,
+                    &tree,
+                    &prefix,
+                    &weight_branch,
+                    &indices,
+                    incoming,
+                )?;
+                Ok(temporary)
+            })
+            .map_err(sink_error)?;
+        self.writing = Some(FsRootWrite {
+            schema,
+            batches,
+            worker,
+        });
         Ok(())
     }
     fn write_batch(&mut self, batch: &EventBatch) -> LadduDataResult<()> {
-        let schema = self
-            .schema
+        let writing = self
+            .writing
             .as_ref()
             .ok_or_else(|| sink_error("FSRoot sink has not begun"))?;
-        let indices = std::iter::once("beam")
-            .chain(self.final_state_names.iter().map(String::as_str))
-            .map(|name| schema.p4_index(name).unwrap())
-            .collect::<Vec<_>>();
-        for event in batch.iter() {
-            self.rows
-                .push(indices.iter().map(|&index| event.p4(index)).collect());
-            self.weights.push(event.weight());
+        if writing.schema.as_ref() != batch.schema().as_ref() {
+            let _ = self.abort();
+            return Err(sink_error(
+                "FSRoot batch schema differs from the sink schema",
+            ));
+        }
+        if !batch.is_empty() && writing.batches.send(batch.clone()).is_err() {
+            self.writing.take().unwrap().join()?;
+            return Err(sink_error("FSRoot writer stopped accepting batches"));
         }
         Ok(())
     }
     fn finish(&mut self) -> LadduDataResult<()> {
-        let mut file = RootFile::create(&self.path).map_err(sink_error)?;
-        let mut tree = WriterTree::new(&self.tree);
-        for part in 0..=self.final_state_names.len() {
-            let suffix = if part == 0 {
-                "PB".to_owned()
-            } else {
-                format!("P{part}")
-            };
-            for (component, field) in ["En", "Px", "Py", "Pz"].into_iter().enumerate() {
-                let data = self
-                    .rows
-                    .iter()
-                    .map(|row| row[part].components()[component])
-                    .collect::<Vec<_>>();
-                tree.new_branch(&format!("{}{field}{suffix}", self.prefix), data.into_iter());
-            }
-        }
-        let weights = std::mem::take(&mut self.weights);
-        tree.new_branch(&self.weight_branch, weights.into_iter());
-        tree.write(&mut file).map_err(sink_error)?;
-        file.close().map_err(sink_error)?;
-        self.rows.clear();
-        self.schema = None;
-        Ok(())
+        let writing = self
+            .writing
+            .take()
+            .ok_or_else(|| sink_error("FSRoot sink has not begun"))?;
+        writing
+            .join()?
+            .persist(&self.path)
+            .map_err(|error| sink_error(error.error))
     }
     fn abort(&mut self) -> LadduDataResult<()> {
-        self.rows.clear();
-        self.weights.clear();
-        self.schema = None;
+        if let Some(writing) = self.writing.take() {
+            writing.join()?.close().map_err(sink_error)?;
+        }
         Ok(())
     }
+}
+
+impl Drop for FsRootSink {
+    fn drop(&mut self) {
+        let _ = self.abort();
+    }
+}
+
+fn write_fsroot_tree(
+    path: &Path,
+    tree_name: &str,
+    prefix: &str,
+    weight_branch: &str,
+    indices: &[usize],
+    batches: Receiver<EventBatch>,
+) -> LadduDataResult<()> {
+    let mut file = RootFile::create(path).map_err(sink_error)?;
+    let mut tree = WriterTree::new(tree_name);
+    let current_row = Rc::new(RefCell::new(None::<(EventBatch, usize)>));
+    let row = Rc::clone(&current_row);
+    // oxyroot calls Before once per entry, then advances each branch iterator.
+    tree.add_callback(Box::new(move |phase| {
+        if let StateCallBack::Before = phase {
+            let mut row = row.borrow_mut();
+            if let Some((batch, index)) = row.as_mut()
+                && *index + 1 < batch.len()
+            {
+                *index += 1;
+                return;
+            }
+            row.take();
+            *row = batches.recv().ok().map(|batch| (batch, 0));
+        }
+    }));
+    for (part, &index) in indices.iter().enumerate() {
+        let suffix = if part == 0 {
+            "PB".to_owned()
+        } else {
+            format!("P{part}")
+        };
+        for (component, field) in ["En", "Px", "Py", "Pz"].into_iter().enumerate() {
+            let row = Rc::clone(&current_row);
+            let values = std::iter::from_fn(move || {
+                row.borrow()
+                    .as_ref()
+                    .map(|(batch, entry)| batch.event(*entry).p4(index).components()[component])
+            });
+            tree.new_branch(format!("{prefix}{field}{suffix}"), values);
+        }
+    }
+    tree.new_branch(
+        weight_branch,
+        std::iter::from_fn(move || {
+            current_row
+                .borrow()
+                .as_ref()
+                .map(|(batch, entry)| batch.event(*entry).weight())
+        }),
+    );
+    tree.write(&mut file).map_err(sink_error)?;
+    file.close().map_err(sink_error)
 }
 
 #[cfg(test)]
@@ -1158,6 +1268,93 @@ mod tests {
         let event = batch.iter().next().unwrap();
         assert!((event.p4(0).e() - 5.0).abs() < 1e-10);
         assert!((event.weight() - 1.5).abs() < 1e-10);
+        Ok(())
+    }
+
+    #[test]
+    fn fsroot_streams_batches_before_publication() -> LadduDataResult<()> {
+        let dir = tempfile::tempdir().map_err(sink_error)?;
+        let path = dir.path().join("events.root");
+        std::fs::write(&path, b"previous output").map_err(sink_error)?;
+        let schema = Arc::new(Schema::new(
+            ["beam", "final_1"],
+            std::iter::empty::<&str>(),
+            true,
+        )?);
+        let make_batch = |rows: std::ops::Range<i32>| {
+            EventBatch::from_events(
+                Arc::clone(&schema),
+                rows.map(|row| {
+                    let value = f64::from(row);
+                    OwnedEvent::weighted(
+                        vec![
+                            RealVec4::new(5.0, 0.0, 0.0, 5.0),
+                            RealVec4::new(6.0, value, -value, 3.0),
+                        ],
+                        vec![],
+                        -value,
+                    )
+                }),
+            )
+        };
+        let first = make_batch(1..8193)?;
+        let second = make_batch(8193..8197)?;
+        let mut sink = FsRootSink::new(&path, 1);
+        sink.begin(Arc::clone(&schema), WritePlan::default())?;
+        sink.write_batch(&first)?;
+        // The second handoff waits until the writer has consumed the first batch.
+        sink.write_batch(&second)?;
+        let files = std::fs::read_dir(dir.path()).map_err(sink_error)?;
+        assert!(files.filter_map(Result::ok).any(|entry| {
+            entry.path() != path && entry.metadata().is_ok_and(|meta| meta.len() > 64 * 1024)
+        }));
+        assert_eq!(
+            std::fs::read(&path).map_err(sink_error)?,
+            b"previous output"
+        );
+        sink.abort()?;
+        assert_eq!(
+            std::fs::read(&path).map_err(sink_error)?,
+            b"previous output"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).map_err(sink_error)?.count(),
+            1
+        );
+
+        sink.begin(schema, WritePlan::default())?;
+        sink.write_batch(&first)?;
+        sink.write_batch(&second)?;
+        sink.finish()?;
+        let tree = open_tree(&path, "nt")?;
+        let values: Vec<_> = (1..8197).map(f64::from).collect();
+        let negatives: Vec<_> = values.iter().map(|value| -value).collect();
+        assert_eq!(branch_f64(&tree, "PxP1")?, values);
+        assert_eq!(branch_f64(&tree, "PyP1")?, negatives);
+        assert_eq!(branch_f64(&tree, "weight")?, negatives);
+        assert_eq!(
+            std::fs::read_dir(dir.path()).map_err(sink_error)?.count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fsroot_worker_failure_leaves_destination_untouched() -> LadduDataResult<()> {
+        let dir = tempfile::tempdir().map_err(sink_error)?;
+        let path = dir.path().join("events.root");
+        std::fs::write(&path, b"previous output").map_err(sink_error)?;
+        let mut sink = FsRootSink::new(&path, 2).with_tree("invalid/tree");
+        let error = example()?.write_to(&mut sink).unwrap_err();
+        assert!(error.to_string().contains("invalid/tree"), "{error}");
+        assert_eq!(
+            std::fs::read(&path).map_err(sink_error)?,
+            b"previous output"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).map_err(sink_error)?.count(),
+            1
+        );
         Ok(())
     }
 
