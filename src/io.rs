@@ -926,9 +926,9 @@ impl FsRootSink {
 
 impl EventSink for FsRootSink {
     fn begin(&mut self, schema: Arc<Schema>, _plan: WritePlan) -> LadduDataResult<()> {
-        if self.final_state_names.len() < 2 {
+        if self.final_state_names.is_empty() {
             return Err(sink_error(
-                "FSRoot requires at least two final-state vectors for s23",
+                "FSRoot requires at least one final-state vector",
             ));
         }
         for name in std::iter::once("beam").chain(self.final_state_names.iter().map(String::as_str))
@@ -978,18 +978,6 @@ impl EventSink for FsRootSink {
         }
         let weights = std::mem::take(&mut self.weights);
         tree.new_branch(&self.weight_branch, weights.into_iter());
-        let s12 = self
-            .rows
-            .iter()
-            .map(|row| invariant_mass_squared(row[0], row[1]))
-            .collect::<Vec<_>>();
-        let s23 = self
-            .rows
-            .iter()
-            .map(|row| invariant_mass_squared(row[1], row[2]))
-            .collect::<Vec<_>>();
-        tree.new_branch("s12", s12.into_iter());
-        tree.new_branch("s23", s23.into_iter());
         tree.write(&mut file).map_err(sink_error)?;
         file.close().map_err(sink_error)?;
         self.rows.clear();
@@ -1002,14 +990,6 @@ impl EventSink for FsRootSink {
         self.schema = None;
         Ok(())
     }
-}
-
-fn invariant_mass_squared(a: RealVec4, b: RealVec4) -> f64 {
-    let e = a.e() + b.e();
-    let px = a.px() + b.px();
-    let py = a.py() + b.py();
-    let pz = a.pz() + b.pz();
-    e * e - px * px - py * py - pz * pz
 }
 
 #[cfg(test)]

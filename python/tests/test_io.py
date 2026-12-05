@@ -6,6 +6,7 @@ import gluex
 import laddu
 import numpy as np
 import pytest
+import uproot
 
 # ROOT 6.30 fixture with NumFinalState-indexed Float_t leaves, verified with AmpTools ROOTDataReader.
 AMPTOOLS_NATIVE = Path(__file__).resolve().parents[2] / "tests/fixtures/amptools_native_float_arrays.root"
@@ -48,17 +49,26 @@ def test_pawian_dataset_round_trip(tmp_path):
     assert len(data) == 1
 
 
-def test_fsroot_dataset_round_trip(tmp_path):
+@pytest.mark.parametrize("particles", [1, 2])
+def test_fsroot_dataset_round_trip(tmp_path, particles):
     path = tmp_path / "events.root"
-    names = ["proton", "meson"]
+    names = ["proton", "meson"][:particles]
     result = gluex.io.write_fsroot(
-        sample_dataset(), path, particles=2, final_state_names=names,
+        sample_dataset(), path, particles=particles, final_state_names=names,
         prefix="kin_", weight_branch="evt_weight",
     )
     assert isinstance(result, laddu.io.WriteResult)
     assert result.events == 1
+    with uproot.open(path, handler=uproot.MemmapSource) as file:
+        tree = file["nt"]
+        suffixes = ["PB", *(f"P{index}" for index in range(1, particles + 1))]
+        expected_branches = {
+            f"kin_{component}{suffix}" for component in ("En", "Px", "Py", "Pz") for suffix in suffixes
+        }
+        expected_branches.add("evt_weight")
+        assert set(tree.keys()) == expected_branches
     data = gluex.io.read_fsroot(
-        path, particles=2, final_state_names=names,
+        path, particles=particles, final_state_names=names,
         prefix="kin_", weight_branch="evt_weight",
     )
     assert data.p4_names() == ["beam", "target", *names]
