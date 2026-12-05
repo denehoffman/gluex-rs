@@ -30,6 +30,8 @@ data.write_to(gluex.io.pawian_sink("copy.dat", particles=3, weights=True))
 
 FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momentum and weight branches must be `Double_t`; native AmpTools momentum branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
 
+FSRoot export writes the beam four-vector, one or more final-state four-vectors, and the weight. In FSRoot, calculate squared invariant masses from the four-vectors using expressions like `MASS2(1,2)` for the first two final-state particles.
+
 Pawian accepts finite signed weights. For a nonfinite weight or four-momentum component, the reader reports the file, zero-based event index, and field. Momentum errors also name the final-state slot.
 
 The Pawian reader decodes successive batches of up to 4,096 events and honors smaller requested batch sizes. Whitespace separates fields, so an event may span lines and a line may contain several events. Use `cache="streaming"` and pass `chunk_size=` to `data.batches()` to control the batches you consume. An incomplete or malformed event raises when the reader reaches its batch.
