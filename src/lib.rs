@@ -27,6 +27,8 @@ pub mod cli;
 pub mod core;
 /// Backend-neutral errors returned by unified database requests.
 pub mod database;
+/// Local and mounted `GlueX` production datasets.
+pub mod datasets;
 /// Cancellation and timeout controls for synchronous evaluation.
 pub mod execution;
 /// Monte Carlo generation and HDDM writing utilities.

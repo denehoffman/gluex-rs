@@ -11,6 +11,7 @@ If you already know RCDB and CCDB, the central idea is straightforward: open bot
 - [Read CCDB calibrations](docs/calibrations.md)
 - [Calculate photon flux and luminosity](docs/luminosity.md)
 - [Understand run periods and coherent-energy tables](docs/run-periods.md)
+- [Find merged analysis data by run](docs/datasets.md)
 - [Build laddu channels from ReactionFilter configurations](docs/channels.md)
 - [Use the command line](docs/cli.md)
 - [Generate standalone HDDM events](docs/generation.md)
