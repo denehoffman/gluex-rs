@@ -36,6 +36,7 @@ moments = [
     "momentous>=0.2.0,<0.3; python_version >= '3.12'",
 ]
 root-io = [
+    "awkward>=2,<3",
     "uproot>=5.7.8,<6",
 ]
 tests = [

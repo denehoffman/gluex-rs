@@ -150,6 +150,8 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 7. PAWIAN configuration generator
 
+**Deferred pending a scope and API review.** Decide which production formalisms, decay topologies, dynamics, and fit settings the generator should support before committing to its public API. Reflectivity photoproduction with canonical two-body cascades and a shared event layout is a starting point for that review.
+
 **Approved output scope.** Generate a version-targeted `gammapReactionApp` configuration and its starting-parameter file. Refer to existing data and MC files by path. Event-file writing is a separate call to the existing Pawian writer.
 
 **Approved shared layout.** Use a typed event layout with the config and event-file writer. It carries the declared final-state order, four-vector component order, units, and eventwise polarization. Use the existing writer defaults of `Px Py Pz E` in GeV, with weights and polarization disabled. Represent data and MC weight flags separately where the PAWIAN config distinguishes them.
@@ -159,6 +161,8 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 **Approved parameter generation.** Generate the starting-parameter names in Python for the supported PAWIAN version. Verify the complete generated list against `dumpDefaultParams` in tests. Use the `dene_development` checkout's `Examples/gammap/comparison/` fixture to verify the supported dialect, event layout, parameter names, and numerical agreement. [PAWIAN parser arguments](https://panda-wiki.gsi.de/PWA/ParserArguments), [PAWIAN software](https://panda-wiki.gsi.de/PWA/PawianPwaSoftware), [existing event I/O](format-io.md)
 
 ### 8. AmpTools event writer
+
+**Implemented.** The Python writer and reusable laddu format stream native `kin` trees by batch, preserving the requested final-state order and signed weights. Output files are published atomically. The optional `root-io` extra provides uproot and Awkward. [Writing AmpTools events](format-io.md#amptools-events)
 
 **Approved writer API.** Add `gluex.io.write_amptools()` and make `gluex.io.amptools_format()` writable. Use the declared final-state column order for the native `kin` tree. Preserve event weights and the physical beam four-vector by default. `pol_in_beam=True` explicitly encodes linear polarization for the eventwise AmpTools `Zlm` convention, matching the reader's option. [Existing AmpTools reader](format-io.md)
 

@@ -32,7 +32,7 @@ use laddu::{
 use oxyroot::{Branch, ReaderTree, RootFile, StateCallBack, UnmarshalerInto, WriterTree};
 use tempfile::{NamedTempFile, TempPath};
 
-fn proton_mass() -> f64 {
+pub(crate) fn proton_mass() -> f64 {
     laddu::physics::quantum::builtin::baryons::PROTON
         .mass()
         .expect("laddu's built-in proton has a mass")
@@ -271,7 +271,7 @@ fn root_p4<T: Into<f64>>(
     Ok(RealVec4::new(e.into(), px.into(), py.into(), pz.into()))
 }
 
-const ROOT_BATCH_ROWS: usize = 4096;
+pub(crate) const ROOT_BATCH_ROWS: usize = 4096;
 
 fn send_root_batches(
     schema: &Arc<Schema>,
