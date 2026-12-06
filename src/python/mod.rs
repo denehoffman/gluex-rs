@@ -4,6 +4,7 @@ mod ccdb;
 mod channels;
 mod core;
 mod dataframe;
+mod datasets;
 mod exceptions;
 mod execution;
 mod generation;
@@ -42,6 +43,8 @@ mod gluex {
         PyCalibratedRunPeriod, PyCharge, PyDetectorSystem, PyHistogram, PyParticle, PyPolarization,
         PyRESTVersionSelection, PyRunPeriod, parse_timestamp,
     };
+    #[pymodule_export]
+    use super::datasets::datasets;
     #[pymodule_export]
     use super::exceptions::{
         CancellationError, ConfigurationError, DatabaseTimeoutError, DecodeError,
@@ -97,7 +100,15 @@ mod gluex {
     #[pymodule_init]
     fn init(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
         let modules = module.py().import("sys")?.getattr("modules")?;
-        for name in ["ccdb", "channels", "generation", "io", "lumi", "rcdb"] {
+        for name in [
+            "ccdb",
+            "channels",
+            "datasets",
+            "generation",
+            "io",
+            "lumi",
+            "rcdb",
+        ] {
             modules.set_item(format!("gluex.{name}"), module.getattr(name)?)?;
         }
         Ok(())

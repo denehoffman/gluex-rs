@@ -32,6 +32,8 @@ Offer tree metadata as a later input for matching named slots to actual branches
 
 ### 2. Production dataset paths and inventories
 
+**Implemented merged data lookup.** `Production.data()` discovers local per-run files or checks explicit run numbers and returns the paths in run order. The local `K_S K_S` inventory follows the same naming convention in 2017-01 ver72, 2018-01 ver22, 2018-08 ver19, and 2019-11 ver04. [Dataset guide](datasets.md), [Hall D Data Management Plan](https://sci-software.jlab.org/data-management-plans/Data_Management_Plan_Hall-D.pdf#page=2)
+
 **Approved entry point and scope.** Use `gluex.datasets.Production(root=..., period=..., version=...)` to capture the storage root, `RunPeriod`, and analysis production version. Start with `production.data(stem=..., runs=...)` for files on a local or mounted filesystem. The production `ver##` is independent of the REST reconstruction version. Track Rucio integration separately.
 
 **Approved dataset identifier.** Use the exact production stem, such as `tree_ksks__B4_M16`, without a run suffix or `.root` extension. Preserve the published flag order as part of that stem. The reader's `tree=` argument separately selects a `TTree` within a ROOT file. A later ReactionFilter helper, such as `reaction.stem_name`, could supply a known stem when the launch naming information is available.
@@ -46,7 +48,7 @@ The local `K_S K_S` inventory gives three examples to test. The patterns below u
 | Accepted MC | `RunPeriod-YYYY-MM/flat_MC/ver##/trees/tree_<name>__<flags>_<tag>/tree_<name>__<flags>_<tag>_<run>.root` |
 | Generated MC | `RunPeriod-YYYY-MM/flat_MC/ver##/thrown/tree_thrown_<tag>_<run>.root` |
 
-Validate these layouts against another production before making defaults. Allow caller-supplied templates for other MC campaigns and site mirrors. GlueX’s Rucio namespace also documents merged files without a run suffix. Pairing accepted and generated files by run can help resolve paths. Event-level pairing needs verified identifiers from the samples. [`K_S K_S` input inventory](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/inputs/root-inputs.json), [GlueX run periods](https://halldweb.jlab.org/wiki/index.php/Run_Periods), [GlueX Rucio namespace](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)
+Validate the MC layouts against another production before making defaults. Allow caller-supplied templates for other MC campaigns and site mirrors. GlueX’s Rucio namespace also documents merged files without a run suffix. Pairing accepted and generated files by run can help resolve paths. Event-level pairing needs verified identifiers from the samples. [`K_S K_S` input inventory](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/inputs/root-inputs.json), [GlueX run periods](https://halldweb.jlab.org/wiki/index.php/Run_Periods), [GlueX Rucio namespace](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)
 
 ### 3. Read Analysis Trees and Thrown Trees into laddu
 

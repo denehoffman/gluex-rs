@@ -1,0 +1,62 @@
+#[pyo3::pymodule(submodule)]
+pub(crate) mod datasets {
+    use std::{io, path::PathBuf};
+
+    use pyo3::{exceptions::PyValueError, prelude::*};
+
+    use crate::{
+        RunNumber,
+        datasets::{DatasetPathError, Production},
+        python::core::PyRunPeriod,
+    };
+
+    /// A local or mounted GlueX analysis production.
+    #[pyclass(name = "Production", module = "gluex.datasets", frozen)]
+    struct PyProduction(Production);
+
+    #[pymethods]
+    impl PyProduction {
+        #[new]
+        #[pyo3(signature = (*, root, period, version))]
+        fn new(root: PathBuf, period: &PyRunPeriod, version: usize) -> Self {
+            Self(Production::new(root, period.0, version))
+        }
+
+        #[getter]
+        fn root(&self) -> PathBuf {
+            self.0.root().to_owned()
+        }
+
+        #[getter]
+        fn period(&self) -> PyRunPeriod {
+            PyRunPeriod(self.0.period())
+        }
+
+        #[getter]
+        fn version(&self) -> usize {
+            self.0.version()
+        }
+
+        /// Return merged data paths in run order. Omit runs to discover the available files.
+        #[pyo3(signature = (*, stem, runs=None))]
+        fn data(&self, stem: &str, runs: Option<Vec<RunNumber>>) -> PyResult<Vec<PathBuf>> {
+            self.0
+                .data(stem, runs.as_deref())
+                .map_err(|error| match &error {
+                    DatasetPathError::Access { source, .. } => {
+                        io::Error::new(source.kind(), error).into()
+                    }
+                    _ => PyValueError::new_err(error.to_string()),
+                })
+        }
+
+        fn __repr__(&self) -> String {
+            format!(
+                "Production(root={:?}, period={:?}, version={})",
+                self.0.root(),
+                self.0.period().data_name(),
+                self.0.version(),
+            )
+        }
+    }
+}
