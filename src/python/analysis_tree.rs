@@ -6,13 +6,15 @@ use std::{
 };
 
 use numpy::{IntoPyArray, ndarray::Array2};
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 
 use super::{
+    channels::channels::PyReaction,
     io::io::DatasetResult,
     root_tree::{Entry, RootTree, TreeScan, invalid, lorentz_vector},
     thrown_tree::has_thrown_kinematics,
 };
+use crate::channels::Reaction;
 
 const RUN: &str = "RunNumber";
 const EVENT: &str = "EventNumber";
@@ -142,6 +144,20 @@ impl AnalysisTreeStandardField {
     }
 }
 
+/// Four-vector source for a reaction-derived Analysis Tree schema.
+#[pyclass(module = "gluex.io", frozen, eq, from_py_object)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnalysisTreeKinematics {
+    Fitted,
+    Measured,
+}
+
+#[derive(Clone)]
+struct ReactionProjection {
+    reaction: Reaction,
+    kinematics: AnalysisTreeKinematics,
+}
+
 /// Explicit output projection for an Analysis Tree.
 ///
 /// Use `inspect_tree` to find particle slots and their measured and fitted four-vectors.
@@ -153,43 +169,57 @@ pub(crate) struct AnalysisTreeSchema {
     p4s: Vec<(String, AnalysisTreeP4)>,
     #[pyo3(get)]
     standard_fields: Vec<AnalysisTreeStandardField>,
+    reaction: Option<ReactionProjection>,
 }
 
 #[pymethods]
 impl AnalysisTreeSchema {
+    /// Supply explicit p4s or a ReactionFilter reaction with an inspected tree.
+    /// Reaction-based schemas use fitted four-vectors by default.
     #[new]
-    #[pyo3(signature = (p4s: "dict[str, AnalysisTreeP4]", *, standard_fields = None))]
+    #[pyo3(signature = (
+        p4s: "dict[str, AnalysisTreeP4] | None" = None,
+        *,
+        reaction=None,
+        tree=None,
+        kinematics=None,
+        standard_fields=None
+    ))]
     fn new(
-        p4s: &Bound<'_, PyDict>,
+        p4s: Option<&Bound<'_, PyDict>>,
+        reaction: Option<&PyReaction>,
+        tree: Option<&AnalysisTreeInspection>,
+        kinematics: Option<AnalysisTreeKinematics>,
         standard_fields: Option<Vec<AnalysisTreeStandardField>>,
     ) -> PyResult<Self> {
-        let standard_fields =
-            standard_fields.unwrap_or_else(|| AnalysisTreeStandardField::ALL.to_vec());
-        let mut fields = Vec::with_capacity(p4s.len());
-        for (name, field) in p4s.iter() {
-            let name: String = name.extract()?;
-            let field = field.extract::<PyRef<'_, AnalysisTreeP4>>()?;
-            if IDS.iter().any(|(id, _)| *id == name)
-                || name == "kinfit_ndf"
-                || AnalysisTreeStandardField::ALL
-                    .iter()
-                    .any(|field| field.scalar_names().contains(&name.as_str()))
-            {
-                return Err(invalid(format!(
-                    "{name:?} is a reserved Analysis Tree output name"
-                )));
+        let (p4s, reaction) = match (p4s, reaction, tree, kinematics) {
+            (Some(p4s), None, None, None) => (explicit_p4s(p4s)?, None),
+            (None, Some(reaction), Some(tree), kinematics) => {
+                let projection = ReactionProjection {
+                    reaction: reaction.0.clone(),
+                    kinematics: kinematics.unwrap_or(AnalysisTreeKinematics::Fitted),
+                };
+                let p4s = projection.p4s(&tree.reaction_metadata, &tree.branches, &tree.context)?;
+                (p4s, Some(projection))
             }
-            fields.push((name, field.clone()));
-        }
-        let mut unique_fields = Vec::new();
-        for field in standard_fields {
-            if !unique_fields.contains(&field) {
-                unique_fields.push(field);
+            (Some(_), None, _, _) => {
+                return Err(PyTypeError::new_err("tree and kinematics require reaction"));
             }
-        }
+            (None, Some(_), None, _) => {
+                return Err(PyTypeError::new_err(
+                    "a reaction requires an inspected tree",
+                ));
+            }
+            _ => {
+                return Err(PyTypeError::new_err(
+                    "supply exactly one of p4s or reaction",
+                ));
+            }
+        };
         Ok(Self {
-            p4s: fields,
-            standard_fields: unique_fields,
+            p4s,
+            standard_fields: unique_standard_fields(standard_fields),
+            reaction,
         })
     }
 
@@ -202,6 +232,38 @@ impl AnalysisTreeSchema {
     }
 }
 
+fn explicit_p4s(p4s: &Bound<'_, PyDict>) -> PyResult<Vec<(String, AnalysisTreeP4)>> {
+    let mut fields = Vec::with_capacity(p4s.len());
+    for (name, field) in p4s.iter() {
+        let name: String = name.extract()?;
+        let field = field.extract::<PyRef<'_, AnalysisTreeP4>>()?;
+        if IDS.iter().any(|(id, _)| *id == name)
+            || name == "kinfit_ndf"
+            || AnalysisTreeStandardField::ALL
+                .iter()
+                .any(|field| field.scalar_names().contains(&name.as_str()))
+        {
+            return Err(invalid(format!(
+                "{name:?} is a reserved Analysis Tree output name"
+            )));
+        }
+        fields.push((name, field.clone()));
+    }
+    Ok(fields)
+}
+
+fn unique_standard_fields(
+    fields: Option<Vec<AnalysisTreeStandardField>>,
+) -> Vec<AnalysisTreeStandardField> {
+    let mut unique = Vec::new();
+    for field in fields.unwrap_or_else(|| AnalysisTreeStandardField::ALL.to_vec()) {
+        if !unique.contains(&field) {
+            unique.push(field);
+        }
+    }
+    unique
+}
+
 /// Tree names, entry count, branches, and available particle kinematics.
 #[pyclass(module = "gluex.io", frozen)]
 pub(crate) struct AnalysisTreeInspection {
@@ -211,8 +273,7 @@ pub(crate) struct AnalysisTreeInspection {
     tree_names: Vec<String>,
     #[pyo3(get)]
     entries: u64,
-    #[pyo3(get)]
-    branches: Vec<String>,
+    branches: BTreeSet<String>,
     #[pyo3(get)]
     available_standard_fields: Vec<AnalysisTreeStandardField>,
     #[pyo3(get)]
@@ -221,10 +282,17 @@ pub(crate) struct AnalysisTreeInspection {
     #[pyo3(get)]
     has_thrown_kinematics: bool,
     particles: BTreeMap<String, AnalysisTreeParticle>,
+    reaction_metadata: ReactionMetadata,
+    context: String,
 }
 
 #[pymethods]
 impl AnalysisTreeInspection {
+    #[getter]
+    fn branches(&self) -> Vec<String> {
+        self.branches.iter().cloned().collect()
+    }
+
     #[getter]
     fn beam(&self) -> PyResult<AnalysisTreeParticle> {
         self.particles
@@ -258,6 +326,138 @@ fn indexed(branches: &BTreeSet<String>, branch: &str, index: &str) -> Option<Ana
     })
 }
 
+fn inspect_particle(branches: &BTreeSet<String>, name: String) -> AnalysisTreeParticle {
+    let fitted = direct(branches, &format!("{name}__P4_KinFit"));
+    let measured = direct(branches, &format!("{name}__P4_Measured"))
+        .or_else(|| {
+            indexed(
+                branches,
+                "ChargedHypo__P4_Measured",
+                &format!("{name}__ChargedIndex"),
+            )
+        })
+        .or_else(|| {
+            indexed(
+                branches,
+                "NeutralHypo__P4_Measured",
+                &format!("{name}__NeutralIndex"),
+            )
+        })
+        .or_else(|| {
+            if name == "ComboBeam" {
+                indexed(branches, "Beam__P4_Measured", BEAM_INDEX)
+            } else {
+                None
+            }
+        });
+    AnalysisTreeParticle {
+        name,
+        measured,
+        fitted,
+    }
+}
+
+struct ReactionMetadata {
+    names: Option<BTreeMap<String, String>>,
+    pids: Option<BTreeMap<String, String>>,
+}
+
+impl ReactionMetadata {
+    fn read(root: &RootTree, py: Python<'_>, context: &str) -> PyResult<Self> {
+        Ok(Self {
+            names: root
+                .user_info_string_map(py, "PositionToNameMap")
+                .map_err(|error| invalid(format!("{context}: {error}")))?,
+            pids: root
+                .user_info_string_map(py, "PositionToPIDMap")
+                .map_err(|error| invalid(format!("{context}: {error}")))?,
+        })
+    }
+}
+
+impl ReactionProjection {
+    fn p4s(
+        &self,
+        metadata: &ReactionMetadata,
+        branches: &BTreeSet<String>,
+        context: &str,
+    ) -> PyResult<Vec<(String, AnalysisTreeP4)>> {
+        let fail = |message: &str| invalid(format!("{context}: {message}"));
+        let (Some(names), Some(pids)) = (&metadata.names, &metadata.pids) else {
+            return Err(fail(
+                "reaction matching requires PositionToNameMap and PositionToPIDMap in the tree metadata. Use an explicit AnalysisTreeSchema for this tree",
+            ));
+        };
+        let decays: BTreeSet<_> = self
+            .reaction
+            .steps()
+            .iter()
+            .filter_map(|step| step.parent())
+            .collect();
+        let mut tree_names = BTreeMap::new();
+        let mut p4s = Vec::new();
+        for slot in self.reaction.slots() {
+            let name = slot.name();
+            let position = match (name, slot.position()) {
+                ("beam", _) => "0_-1".to_owned(),
+                ("target", _) => "0_-2".to_owned(),
+                (_, Some((step, product))) => format!("{step}_{product}"),
+                (_, None) => continue,
+            };
+            let tree_name = names.get(&position).ok_or_else(|| {
+                fail(&format!(
+                    "slot {name:?} has no tree particle at position {position}"
+                ))
+            })?;
+            let expected = slot.particle().map(|particle| particle.to_pdg());
+            let actual = pids
+                .get(&position)
+                .and_then(|pid| pid.parse::<isize>().ok());
+            if expected != actual || actual.is_none() {
+                return Err(fail(&format!(
+                    "slot {name:?} at position {position} expects PDG ID {}, found {}",
+                    expected.unwrap_or_default(),
+                    pids.get(&position).map_or("no PDG ID", String::as_str)
+                )));
+            }
+            if slot.missing() != tree_name.starts_with("Missing") {
+                return Err(fail(&format!(
+                    "slot {name:?} at position {position} disagrees with the tree's missing-particle assignment {tree_name:?}"
+                )));
+            }
+            tree_names.insert(name, tree_name);
+            if name == "target" || slot.missing() || decays.contains(name) {
+                continue;
+            }
+            let particle = inspect_particle(branches, tree_name.clone());
+            let (kind, p4) = match self.kinematics {
+                AnalysisTreeKinematics::Fitted => ("fitted", particle.fitted),
+                AnalysisTreeKinematics::Measured => ("measured", particle.measured),
+            };
+            let p4 = p4.ok_or_else(|| {
+                fail(&format!(
+                    "slot {name:?} ({tree_name}) has no {kind} four-vector"
+                ))
+            })?;
+            p4s.push((name.to_owned(), p4));
+        }
+        for (step_index, step) in self.reaction.steps().iter().enumerate().skip(1) {
+            let parent = step.parent().expect("decay step has a parent");
+            if names.get(&format!("{step_index}_-1")) != tree_names.get(parent).copied() {
+                return Err(fail(&format!(
+                    "decay step {step_index} does not have the tree parent for slot {parent:?}"
+                )));
+            }
+        }
+        if names.len() != tree_names.len() + decays.len() {
+            return Err(fail(
+                "the tree has additional particle positions beyond the reaction topology",
+            ));
+        }
+        Ok(p4s)
+    }
+}
+
 fn standard_fields(
     branches: &BTreeSet<String>,
     target_z: Option<f64>,
@@ -284,7 +484,12 @@ pub(crate) fn inspect_tree(
 ) -> PyResult<AnalysisTreeInspection> {
     let root = RootTree::open(py, &path, tree, true)?;
     let branches = root.branches(py)?;
+    let context = format!("{} ({})", path.display(), root.name);
+    let reaction_metadata = ReactionMetadata::read(&root, py, &context)?;
     let mut names = BTreeSet::new();
+    if let Some(positions) = &reaction_metadata.names {
+        names.extend(positions.values().cloned());
+    }
     if let Some(list) = root.user_info(py, "ParticleNameList")? {
         for item in list.try_iter()? {
             names.insert(item?.str()?.extract::<String>()?);
@@ -302,39 +507,7 @@ pub(crate) fn inspect_tree(
     }
     let particles = names
         .into_iter()
-        .map(|name| {
-            let fitted = direct(&branches, &format!("{name}__P4_KinFit"));
-            let measured = direct(&branches, &format!("{name}__P4_Measured"))
-                .or_else(|| {
-                    indexed(
-                        &branches,
-                        "ChargedHypo__P4_Measured",
-                        &format!("{name}__ChargedIndex"),
-                    )
-                })
-                .or_else(|| {
-                    indexed(
-                        &branches,
-                        "NeutralHypo__P4_Measured",
-                        &format!("{name}__NeutralIndex"),
-                    )
-                })
-                .or_else(|| {
-                    if name == "ComboBeam" {
-                        indexed(&branches, "Beam__P4_Measured", BEAM_INDEX)
-                    } else {
-                        None
-                    }
-                });
-            (
-                name.clone(),
-                AnalysisTreeParticle {
-                    name,
-                    measured,
-                    fitted,
-                },
-            )
-        })
+        .map(|name| (name.clone(), inspect_particle(&branches, name)))
         .collect();
     let target_center_z = root
         .target_center_z(py)
@@ -346,10 +519,12 @@ pub(crate) fn inspect_tree(
         tree_names: root.tree_names.clone(),
         entries: root.entries,
         has_thrown_kinematics: has_thrown_kinematics(&branches),
-        branches: branches.into_iter().collect(),
+        branches,
         available_standard_fields,
         target_center_z,
         particles,
+        reaction_metadata,
+        context,
     })
 }
 
@@ -441,7 +616,7 @@ pub(super) fn analysis_tree_dataset(
     let read_target = schema
         .standard_fields
         .contains(&AnalysisTreeStandardField::TargetCenterZ);
-    let root = RootTree::open(py, &path, tree, read_target)?;
+    let root = RootTree::open(py, &path, tree, read_target || schema.reaction.is_some())?;
     if let Some(entries) = &generated_entries {
         if entries.len() as u64 != root.entries {
             return Err(invalid(format!(
@@ -461,6 +636,13 @@ pub(super) fn analysis_tree_dataset(
         }
     }
     let branches = root.branches(py)?;
+    let p4s = if let Some(projection) = &schema.reaction {
+        let context = format!("{} ({})", path.display(), root.name);
+        let metadata = ReactionMetadata::read(&root, py, &context)?;
+        projection.p4s(&metadata, &branches, &context)?
+    } else {
+        schema.p4s.clone()
+    };
     for required in [RUN, EVENT, COMBOS, BEAM_INDEX] {
         if !branches.contains(required) {
             return Err(invalid(format!(
@@ -470,7 +652,7 @@ pub(super) fn analysis_tree_dataset(
             )));
         }
     }
-    for (slot, p4) in &schema.p4s {
+    for (slot, p4) in &p4s {
         for branch in std::iter::once(p4.branch.as_str()).chain(p4.index_branch.as_deref()) {
             if !branches.contains(branch) {
                 return Err(invalid(format!(
@@ -491,7 +673,7 @@ pub(super) fn analysis_tree_dataset(
         path,
         name: root.name.clone(),
         entries: root.entries,
-        p4s: schema.p4s.clone(),
+        p4s,
         fields: standard_fields(&branches, target_z, &schema.standard_fields),
         need_beam_count: branches.contains(BEAMS),
         target_z,

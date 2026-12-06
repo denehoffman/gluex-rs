@@ -25,8 +25,11 @@ For a config on disk, use `Reaction(path="launch.conf", reaction=3)`.
 a bare production string such as `"1_14__14_8_9"`.
 
 Inspect `reaction.slots` for particle species, names, and zero-based production
-or decay positions. Use these names for the output columns in an Analysis Tree
-or Thrown Tree schema. In the example above, `reaction.steps` contains the
+or decay positions. `AnalysisTreeSchema(reaction=reaction, tree=tree)` and
+`ThrownTreeSchema(reaction=reaction)` use the same names as the channel.
+[Tree schemas and Parquet export](format-io.md#gluex-analysis-trees)
+
+In the example above, `reaction.steps` contains the
 production followed by the two kaon decays. `step.default_decay` identifies a
 decay supplied by the pinned `halld_recon` 5.14.1 convention. Explicit
 `ReactionN:DecayK` rows for the same species are consumed in parameter-key

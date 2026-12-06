@@ -10,7 +10,7 @@ Use public names that describe the operation and take the reaction or topology a
 
 ### 1. Construct laddu channels from GlueX ReactionFilter syntax
 
-**Implemented parser and channel builder.** Select a reaction by its numeric label, expand decays, retain its optional name, source text and flags, and build a native laddu analysis channel. Tree schema factories and automatic position-to-branch binding are tracked with the Analysis and Thrown Tree work below. [ReactionFilter guide](channels.md)
+**Implemented parser and channel builder.** Select a reaction by its numeric label, expand decays, retain its optional name, source text and flags, and build a native laddu analysis channel. The Analysis and Thrown Tree schema factories reuse the resolved particle names. [ReactionFilter guide](channels.md)
 
 Treat “GlueX channel syntax” here as the numeric ReactionFilter input used by `halld_recon`. A production string uses `beam_target__products`, and a decay string uses `parent__daughters`. Config files wrap these in `ReactionN` and `ReactionN:DecayK`, with optional `:Flags` and `:Name` entries. The values are GlueX `Particle_t` IDs, so `1` is a photon, `14` is a proton, and `16` is a `K_S`. Add a checked reverse lookup using the numeric table behind `Particle.to_geant3()`. [GlueX ReactionFilter documentation](https://halldweb.jlab.org/wiki/index.php/ReactionFilter), [halld_recon parser and examples](https://github.com/JeffersonLab/halld_recon/blob/master/src/plugins/Analysis/ReactionFilter/DReaction_factory_ReactionFilter.cc#L7-L38), [gluex-rs particle codes](../src/core/particles.rs#L151)
 
@@ -52,11 +52,13 @@ Validate these layouts against another production before making defaults. Allow 
 
 **Required independence from CERN ROOT.** Building, installing, and using gluex-rs must work without CERN ROOT or PyROOT, including direct conversion of native GlueX Analysis and Thrown Trees to laddu and Parquet. CERN ROOT may be used externally to generate test fixtures or cross-check their contents. Exercise the shipped readers in an environment with neither CERN ROOT nor PyROOT installed.
 
-**Approved Python entry points.** Add `gluex.io.read_analysis_tree(path, *, schema, tree=None)` and `gluex.io.read_thrown_tree(path, *, schema, tree=None)`, both returning a `laddu.Dataset`. Add a shared `gluex.io.inspect_tree(path)` for tree names, entry counts, branches, particle slots, and available kinematics. Inspect the file directory to find the tree. Standard production files contain one `TTree`, so callers can omit `tree`. When selection is ambiguous, list the candidate names and ask for `tree=`. Generate a schema from a typed ReactionFilter reaction with `AnalysisTreeSchema.from_reaction()` or `ThrownTreeSchema.from_reaction()`, or review a schema suggestion from `inspect_tree()` before passing it to a reader.
+**Approved Python entry points.** Add `gluex.io.read_analysis_tree(path, *, schema, tree=None)` and `gluex.io.read_thrown_tree(path, *, schema, tree=None)`, both returning a `laddu.Dataset`. Add a shared `gluex.io.inspect_tree(path)` for tree names, entry counts, branches, particle slots, and available kinematics. Inspect the file directory to find the tree. Standard production files contain one `TTree`, so callers can omit `tree`. When selection is ambiguous, list the candidate names and ask for `tree=`. Pass `reaction=` to either schema constructor to use a typed ReactionFilter reaction, or review a schema suggestion from `inspect_tree()` before passing it to a reader.
 
 **Approved row shapes.** Flatten Analysis Trees to one row per stored combination. Keep exact integer run and event numbers, source-entry identity, the original combination index, and the beam index. Apply any best-combination selection as a separate operation. Flatten Thrown Trees to one row per generated event once truth particles can be mapped to fixed output slots.
 
 **First Analysis Tree reader.** `inspect_tree()` and `read_analysis_tree()` use uproot through the optional `root-io` extra. The reader projects only the required branches and decodes blocks of up to 1,024 tree entries before delivering laddu batches. With PyROOT absent, the native run 31057 fixture produced 36,222 Parquet combo rows from 22,079 tree entries. Every projected four-vector, standard field, and identifier matched the reference output, including measured beam and charged-track vectors reached through combination indices. Checked-in synthetic fixtures verify exact event numbers above 2⁵³, tree selection, and invalid combination indices without requiring ROOT for tests. [Usage](format-io.md#gluex-analysis-trees)
+
+**Implemented reaction-derived schemas.** `AnalysisTreeSchema(reaction=reaction, tree=tree)` projects the beam and detected final particles after checking positions, PDG IDs, and decay parents. It defaults to fitted four-vectors and keeps the standard Analysis Tree fields. `ThrownTreeSchema(reaction=reaction)` uses PDG IDs and stored parent links. Both schemas use the reaction's slot names. The generated Analysis Tree schema exported all 36,222 combinations from run 31057 to Parquet with PyROOT absent. [Usage](format-io.md#gluex-analysis-trees)
 
 **Approved Analysis Tree schema.** `AnalysisTreeSchema` maps output names to fields from the inspected tree. Each four-vector field identifies its particle slot and measured or fitted source. A projection can carry both sources under distinct output names. The schema also supports other fields, and the reader retains the standard identifiers. In this example, `tree` is the selected tree from `inspect_tree()`.
 
@@ -251,7 +253,7 @@ import laddu as ld
 
 reaction = gluex.channels.Reaction(
     """
-    Reaction1 1_14__14_16_16
+    Reaction1 1_14__16_16_14
     Reaction1:Flags B4_M16
     """
 )
@@ -263,8 +265,9 @@ production = gluex.datasets.Production(
     version=72,
 )
 paths = production.data(stem="tree_ksks__B4_M16", runs=[30279])
-schema = gluex.io.AnalysisTreeSchema.from_reaction(reaction)
-data = gluex.io.read_analysis_tree(paths, schema=schema)
+tree = gluex.io.inspect_tree(paths[0])
+schema = gluex.io.AnalysisTreeSchema(reaction=reaction, tree=tree)
+data = gluex.io.read_analysis_tree(paths[0], schema=schema)
 model = gluex.pwa.build_model(
     channel,
     daughters=("k_short_1", "k_short_2"),

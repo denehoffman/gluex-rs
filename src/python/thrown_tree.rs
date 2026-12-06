@@ -1,9 +1,10 @@
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use numpy::{IntoPyArray, ndarray::Array2};
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 
 use super::{
+    channels::channels::PyReaction,
     core::PyParticle,
     io::io::DatasetResult,
     root_tree::{Entry, RootTree, TreeScan, invalid, lorentz_vector},
@@ -32,7 +33,14 @@ pub(super) fn has_thrown_kinematics(branches: &BTreeSet<String>) -> bool {
 #[derive(Clone)]
 enum Selection {
     Beam,
-    Particle { pdg: isize, parent: Option<String> },
+    Particle { pdg: isize, parent: Parent<String> },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Parent<T> {
+    Any,
+    Primary,
+    Slot(T),
 }
 
 /// A four-vector from the generated beam or an event's thrown particle list.
@@ -52,7 +60,45 @@ impl ThrownTreeP4 {
     #[staticmethod]
     #[pyo3(signature = (particle, *, parent = None))]
     fn particle(particle: PyRef<'_, PyParticle>, parent: Option<String>) -> PyResult<Self> {
-        let pdg = particle.to_pdg();
+        Self::select(particle.to_pdg(), parent.map_or(Parent::Any, Parent::Slot))
+    }
+
+    /// Selected PDG ID. The beam selector has no particle-list PDG ID.
+    #[getter]
+    fn pdg_id(&self) -> Option<isize> {
+        match &self.0 {
+            Selection::Beam => None,
+            Selection::Particle { pdg, .. } => Some(*pdg),
+        }
+    }
+
+    /// Name of the required parent slot, when selected by parent.
+    #[getter]
+    fn parent(&self) -> Option<&str> {
+        match &self.0 {
+            Selection::Particle {
+                parent: Parent::Slot(name),
+                ..
+            } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether the selected particle must have no stored parent.
+    #[getter]
+    fn primary(&self) -> bool {
+        matches!(
+            self.0,
+            Selection::Particle {
+                parent: Parent::Primary,
+                ..
+            }
+        )
+    }
+}
+
+impl ThrownTreeP4 {
+    fn select(pdg: isize, parent: Parent<String>) -> PyResult<Self> {
         if pdg == 0 {
             return Err(invalid("thrown particle selection needs a known PDG ID"));
         }
@@ -63,7 +109,7 @@ impl ThrownTreeP4 {
 #[derive(Clone)]
 struct Group {
     pdg: isize,
-    parent: Option<usize>,
+    parent: Parent<usize>,
     slots: Vec<usize>,
 }
 
@@ -77,22 +123,20 @@ pub(crate) struct ThrownTreeSchema {
 
 #[pymethods]
 impl ThrownTreeSchema {
+    /// Supply explicit selectors or a ReactionFilter reaction.
+    /// With a reaction, the tree must store the declared parents and children.
     #[new]
-    #[pyo3(signature = (p4s: "dict[str, ThrownTreeP4]"))]
-    fn new(p4s: &Bound<'_, PyDict>) -> PyResult<Self> {
-        let slots = p4s
-            .iter()
-            .map(|(name, selector)| {
-                let name: String = name.extract()?;
-                if IDENTIFIERS.iter().any(|(id, _)| *id == name) {
-                    return Err(invalid(format!(
-                        "{name:?} is a reserved Thrown Tree output name"
-                    )));
-                }
-                let selector = selector.extract::<PyRef<'_, ThrownTreeP4>>()?;
-                Ok((name, selector.clone()))
-            })
-            .collect::<PyResult<Vec<_>>>()?;
+    #[pyo3(signature = (p4s: "dict[str, ThrownTreeP4] | None" = None, *, reaction=None))]
+    fn new(p4s: Option<&Bound<'_, PyDict>>, reaction: Option<&PyReaction>) -> PyResult<Self> {
+        let slots = match (p4s, reaction) {
+            (Some(p4s), None) => explicit_slots(p4s)?,
+            (None, Some(reaction)) => reaction_slots(reaction)?,
+            _ => {
+                return Err(PyTypeError::new_err(
+                    "supply exactly one of p4s or reaction",
+                ));
+            }
+        };
         let groups = particle_groups(&slots)?;
         Ok(Self { slots, groups })
     }
@@ -107,15 +151,47 @@ impl ThrownTreeSchema {
     }
 }
 
+fn explicit_slots(p4s: &Bound<'_, PyDict>) -> PyResult<Vec<(String, ThrownTreeP4)>> {
+    p4s.iter()
+        .map(|(name, selector)| {
+            let name: String = name.extract()?;
+            if IDENTIFIERS.iter().any(|(id, _)| *id == name) {
+                return Err(invalid(format!(
+                    "{name:?} is a reserved Thrown Tree output name"
+                )));
+            }
+            let selector = selector.extract::<PyRef<'_, ThrownTreeP4>>()?;
+            Ok((name, selector.clone()))
+        })
+        .collect()
+}
+
+fn reaction_slots(reaction: &PyReaction) -> PyResult<Vec<(String, ThrownTreeP4)>> {
+    let mut slots = vec![("beam".to_owned(), ThrownTreeP4::beam())];
+    for slot in reaction.0.slots() {
+        let (Some((step, _)), Some(particle)) = (slot.position(), slot.particle()) else {
+            continue;
+        };
+        let parent = reaction.0.steps()[step]
+            .parent()
+            .map_or(Parent::Primary, |parent| Parent::Slot(parent.to_owned()));
+        let selector = ThrownTreeP4::select(particle.to_pdg(), parent)
+            .map_err(|error| invalid(format!("slot {:?}: {error}", slot.name())))?;
+        slots.push((slot.name().to_owned(), selector));
+    }
+    Ok(slots)
+}
+
 fn particle_groups(slots: &[(String, ThrownTreeP4)]) -> PyResult<Vec<Group>> {
     let mut groups: Vec<Group> = Vec::new();
     for (slot, (name, selector)) in slots.iter().enumerate() {
         let Selection::Particle { pdg, parent } = &selector.0 else {
             continue;
         };
-        let parent_index = parent
-            .as_ref()
-            .map(|parent_name| {
+        let parent_index = match parent {
+            Parent::Any => Parent::Any,
+            Parent::Primary => Parent::Primary,
+            Parent::Slot(parent_name) => Parent::Slot(
                 slots
                     .iter()
                     .position(|(candidate, selector)| {
@@ -125,9 +201,9 @@ fn particle_groups(slots: &[(String, ThrownTreeP4)]) -> PyResult<Vec<Group>> {
                         invalid(format!(
                             "slot {name:?} needs a thrown particle slot named {parent_name:?}"
                         ))
-                    })
-            })
-            .transpose()?;
+                    })?,
+            ),
+        };
         if let Some(group) = groups
             .iter_mut()
             .find(|g| g.pdg == *pdg && g.parent == parent_index)
@@ -146,7 +222,10 @@ fn particle_groups(slots: &[(String, ThrownTreeP4)]) -> PyResult<Vec<Group>> {
     while !groups.is_empty() {
         let ready = groups
             .iter()
-            .position(|g| g.parent.is_none_or(|p| resolved[p]))
+            .position(|g| match g.parent {
+                Parent::Slot(index) => resolved[index],
+                _ => true,
+            })
             .ok_or_else(|| invalid("cycle in Thrown Tree schema parent slots"))?;
         let group = groups.remove(ready);
         for &slot in &group.slots {
@@ -165,17 +244,25 @@ impl Group {
         parents: &[i32],
         selected: &mut [Option<usize>],
     ) -> PyResult<()> {
-        let parent = self
-            .parent
-            .map(|slot| selected[slot].expect("parent group resolves before its children"));
+        let parent = match self.parent {
+            Parent::Any => Parent::Any,
+            Parent::Primary => Parent::Primary,
+            Parent::Slot(slot) => {
+                Parent::Slot(selected[slot].expect("parent group resolves before its children"))
+            }
+        };
         let matches: Vec<_> = pids
             .iter()
             .copied()
             .zip(parents.iter().copied())
             .enumerate()
             .filter_map(|(index, (pid, stored_parent))| {
-                (pid == self.pdg && parent.is_none_or(|p| usize::try_from(stored_parent) == Ok(p)))
-                    .then_some(index)
+                let matches_parent = match parent {
+                    Parent::Any => true,
+                    Parent::Primary => stored_parent == -1,
+                    Parent::Slot(parent) => usize::try_from(stored_parent) == Ok(parent),
+                };
+                (pid == self.pdg && matches_parent).then_some(index)
             })
             .collect();
         if matches.len() != self.slots.len() {
@@ -184,8 +271,13 @@ impl Group {
                 .iter()
                 .map(|&slot| plan.names[slot].as_str())
                 .collect::<Vec<_>>();
+            let parent_description = match self.parent {
+                Parent::Any => String::new(),
+                Parent::Primary => " with no stored parent".to_owned(),
+                Parent::Slot(slot) => format!(" with parent slot {:?}", plan.names[slot]),
+            };
             return Err(invalid(format!(
-                "slots {} for PDG ID {} need exactly {} matching particles, found {}",
+                "slots {} for PDG ID {}{parent_description} need exactly {} matching particles, found {}",
                 names.join(", "),
                 self.pdg,
                 self.slots.len(),

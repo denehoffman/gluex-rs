@@ -66,6 +66,19 @@ def user_info(tree, name):
     return None
 
 
+def user_info_string_map(tree, name):
+    item = user_info(tree, name)
+    if item is None:
+        return None
+    pairs = {}
+    for key, value in item.pairs:
+        if key is None or value is None or str(key) in pairs:
+            message = f'Invalid or duplicate entry in {name}'
+            raise ValueError(message)
+        pairs[str(key)] = str(value)
+    return pairs
+
+
 def target_center_z(tree):
     misc = user_info(tree, 'MiscInfoMap')
     if misc is not None:
