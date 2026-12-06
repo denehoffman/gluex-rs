@@ -13,6 +13,7 @@ If you already know RCDB and CCDB, the central idea is straightforward: open bot
 - [Understand run periods and coherent-energy tables](docs/run-periods.md)
 - [Find merged analysis data by run](docs/datasets.md)
 - [Build laddu channels from ReactionFilter configurations](docs/channels.md)
+- [Build polarized partial-wave models](docs/pwa.md)
 - [Use the command line](docs/cli.md)
 - [Generate standalone HDDM events](docs/generation.md)
 - [Read and write AmpTools, FSRoot, and Pawian events](docs/format-io.md)

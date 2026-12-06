@@ -106,11 +106,13 @@ Choose exact standard-field selection syntax alongside the first schema implemen
 
 ### 4. `gluex.pwa` model builders
 
-Use a general model-building entry point, sketched as `gluex.pwa.build_model()`. The first implementation supports polarized two-pseudoscalar photoproduction, using `γp → K_S K_S p` as the worked channel. A distinguishable pair such as `π⁰η` would be a useful second example because it exercises different symmetry rules.
+**Implemented mass-independent builder.** `gluex.pwa.two_pseudoscalar_photoproduction()` returns a native laddu model for polarized two-pseudoscalar photoproduction. It accepts the production daughters directly or through a single produced parent, supports both approved frames, and uses wave tags for projections. [PWA guide](pwa.md)
+
+The first implementation uses `γp → K_S K_S p` as the worked channel. A distinguishable pair such as `π⁰η` exercises different symmetry rules. Give future builders names that describe their production and decay scope.
 
 **Approved return type.** Return a `laddu.Model` directly. Use laddu's model tags for wave projections. The frame, coherent sums, normalization, and phase anchors belong to the builder conventions. Decide how to expose those conventions separately if a workflow needs them for review or export.
 
-**Approved wave API.** Build from a caller-selected sequence of `gluex.pwa.Wave(j=..., m=..., reflectivity=...)` values. Reuse `laddu.J` and `laddu.M` for the angular quantum numbers and `laddu.Parity.POSITIVE` or `laddu.Parity.NEGATIVE` for the Python reflectivity sign. For two pseudoscalars, the coupled daughter spin is zero and `L=J`. A caller with a `laddu.PartialWave` can pass `partial_wave.j`, and a caller with a `laddu.AllowedPartialWave` can pass `allowed_wave.wave.j`. Callers can build a list with a comprehension.
+**Approved wave API.** Build from a caller-selected sequence of `gluex.pwa.TwoPseudoscalarWave(l=..., m=..., reflectivity=...)` values. Use `laddu.L` for orbital angular momentum, `laddu.M` for its projection, and `laddu.Parity.POSITIVE` or `laddu.Parity.NEGATIVE` for the Python reflectivity sign. For two pseudoscalars the coupled daughter spin is zero and `J=l`. A caller with a `laddu.PartialWave` can pass `partial_wave.l`, and a caller with a `laddu.AllowedPartialWave` can pass `allowed_wave.wave.l`. Callers can build a list with a comprehension.
 
 **Approved selection-rule ownership.** Use laddu's `SelectionRules` and `RuleSet` for wave discovery. An expanded scan without a known parent belongs in laddu. gluex-rs builds models from the selected production waves using GlueX conventions. Use the polarized `K_S K_S` analysis and comparison fixtures to check identical-particle exchange, wave labels, and intensity normalization. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/main/docs/tutorials/quantum-rules.md), [`K_S K_S` amplitude implementation](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/amplitudes.py)
 
@@ -270,13 +272,13 @@ paths = production.data(stem="tree_ksks__B4_M16", runs=[30279])
 tree = gluex.io.inspect_tree(paths[0])
 schema = gluex.io.AnalysisTreeSchema(reaction=reaction, tree=tree)
 data = gluex.io.read_analysis_tree(paths[0], schema=schema)
-model = gluex.pwa.build_model(
+model = gluex.pwa.two_pseudoscalar_photoproduction(
     channel,
     daughters=("k_short_1", "k_short_2"),
     recoil="proton",
     waves=[
-        gluex.pwa.Wave(j=ld.J(0), m=ld.M(0), reflectivity=ld.Parity.POSITIVE),
-        gluex.pwa.Wave(j=ld.J(2), m=ld.M(0), reflectivity=ld.Parity.POSITIVE),
+        gluex.pwa.TwoPseudoscalarWave(l=ld.L(0), m=ld.M(0), reflectivity=ld.Parity.POSITIVE),
+        gluex.pwa.TwoPseudoscalarWave(l=ld.L(2), m=ld.M(0), reflectivity=ld.Parity.POSITIVE),
     ],
 )
 ```
