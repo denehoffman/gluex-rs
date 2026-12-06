@@ -3,12 +3,13 @@
 use approx::{assert_abs_diff_eq, assert_relative_eq};
 use chrono::{Duration, Utc};
 use gluex_rs::{
-    CancellationToken, GlueX, RESTVersionSelection, ReconstructionSelection, RunPeriod,
+    CancellationToken, GlueX, RESTVersionSelection, ReconstructionSelection, RunNumber, RunPeriod,
     RunSelection, SourceConfig, WorkflowError,
     lumi::{
         AVOGADRO_CONSTANT, BERILLIUM_RADIATION_LENGTH_METERS, FluxHistograms, TARGET_LENGTH_CM,
     },
 };
+use laddu::prelude::AreaUnit;
 use std::time::Duration as StdDuration;
 
 #[path = "fixtures/rust.rs"]
@@ -85,7 +86,7 @@ fn root_workflow_uses_the_supplied_run_set_without_hidden_approval() {
     assert_eq!(result.report().excluded_runs(), []);
     assert_eq!(
         result.provenance().procedure_version(),
-        "gluex-luminosity-v2"
+        "gluex-luminosity-v3"
     );
     assert_eq!(result.provenance().procedure_status(), "canonical");
     assert!(result.provenance().references().iter().any(|reference| {
@@ -421,16 +422,17 @@ fn multi_run_workflow_treats_distinct_density_assignments_as_independent() {
         .collect()
         .unwrap();
     let workflows = gx.workflows();
+    let edges = [8.0, 8.5, 8.94, 9.0];
     let combined = workflows
-        .luminosity(&all, reconstruction(), [8.0, 8.5, 9.0])
+        .luminosity(&all, reconstruction(), edges)
         .collect()
         .unwrap();
     let a = workflows
-        .luminosity(&first, reconstruction(), [8.0, 8.5, 9.0])
+        .luminosity(&first, reconstruction(), edges)
         .collect()
         .unwrap();
     let b = workflows
-        .luminosity(&second, reconstruction(), [8.0, 8.5, 9.0])
+        .luminosity(&second, reconstruction(), edges)
         .collect()
         .unwrap();
 
@@ -460,6 +462,17 @@ fn multi_run_workflow_treats_distinct_density_assignments_as_independent() {
         );
     }
     assert_eq!(combined.target_density_shifts().len(), 2);
+    let integrate =
+        |result: &gluex_rs::LuminosityResult| result.to_laddu((8.5, 9.0), None).unwrap();
+    let (a, b, combined) = (integrate(&a), integrate(&b), integrate(&combined));
+    let absolute_error = |exposure: &laddu::prelude::Luminosity| {
+        exposure.value() * exposure.relative_uncertainty().unwrap()
+    };
+    assert_relative_eq!(combined.value(), a.value() + b.value());
+    assert_relative_eq!(
+        absolute_error(&combined),
+        absolute_error(&a).hypot(absolute_error(&b))
+    );
 }
 
 #[test]
@@ -495,6 +508,90 @@ fn shared_density_uncertainty_does_not_average_down_over_runs() {
         histograms.tagged_luminosity.errors()[1],
         counting_error.hypot(density_shift)
     );
+}
+
+#[test]
+fn shared_fallback_counting_errors_are_correlated_per_source_and_bin() {
+    let rcdb = fixtures::rcdb();
+    let ccdb = fixtures::ccdb();
+    rusqlite::Connection::open(rcdb.path())
+        .unwrap()
+        .execute("INSERT INTO runs(number) VALUES (50680), (50681)", [])
+        .unwrap();
+    let gx = GlueX::open(
+        SourceConfig::sqlite(rcdb.path()),
+        SourceConfig::sqlite(ccdb.path()),
+    )
+    .unwrap();
+    let query = |numbers: &[RunNumber]| {
+        let runs = gx
+            .runs(RunSelection::runs(numbers.iter().copied()))
+            .unwrap()
+            .collect()
+            .unwrap();
+        gx.workflows()
+            .luminosity(&runs, reconstruction(), [8.0, 8.5, 8.94, 9.0])
+    };
+    let fallback = query(&[50_685]).collect().unwrap();
+    let independent = query(&[50_697]).collect().unwrap();
+    let result = query(&[50_680, 50_681, 50_685, 50_697])
+        .fallback_to(50_685)
+        .collect()
+        .unwrap();
+    assert_eq!(
+        result.report().substitutions(),
+        &[(50_680, 50_685), (50_681, 50_685)]
+    );
+    let total = result.histograms();
+    let a = fallback.histograms();
+    let b = independent.histograms();
+    for (sum, source, other) in [
+        (&total.tagged_flux, &a.tagged_flux, &b.tagged_flux),
+        (&total.tagm_flux, &a.tagm_flux, &b.tagm_flux),
+        (&total.tagh_flux, &a.tagh_flux, &b.tagh_flux),
+    ] {
+        for bin in 0..sum.bins() {
+            assert_relative_eq!(
+                sum.counts()[bin],
+                3.0_f64.mul_add(source.counts()[bin], other.counts()[bin])
+            );
+            assert_relative_eq!(
+                sum.errors()[bin],
+                (3.0 * source.errors()[bin]).hypot(other.errors()[bin])
+            );
+        }
+    }
+    let expected_counting = [1, 2].map(|bin| {
+        (3.0 * fallback.counting_errors()[bin]).hypot(independent.counting_errors()[bin])
+    });
+    let expected_shifts = [1, 2].map(|bin| {
+        3.0_f64.mul_add(
+            fallback.target_density_shifts()[&10008][bin],
+            independent.target_density_shifts()[&10008][bin],
+        )
+    });
+    for (index, bin) in [1, 2].into_iter().enumerate() {
+        assert!(expected_counting[index] > 0.0);
+        assert_relative_eq!(result.counting_errors()[bin], expected_counting[index]);
+        assert_relative_eq!(
+            result.target_density_shifts()[&10008][bin],
+            expected_shifts[index]
+        );
+        assert_relative_eq!(
+            total.tagged_luminosity.errors()[bin],
+            expected_counting[index].hypot(expected_shifts[index])
+        );
+    }
+    let exposure = result.to_laddu((8.5, 9.0), Some(42)).unwrap();
+    let counting = expected_counting[0].hypot(expected_counting[1]);
+    let density = expected_shifts.iter().sum();
+    assert_relative_eq!(exposure.value(), 4.0 * TAGGED_LUMINOSITY);
+    assert_relative_eq!(
+        exposure.value() * exposure.relative_uncertainty().unwrap(),
+        counting.hypot(density)
+    );
+    assert_eq!(exposure.unit(), AreaUnit::Picobarn);
+    assert_eq!(exposure.source_id(), Some(42));
 }
 
 #[test]
