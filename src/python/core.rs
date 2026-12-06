@@ -419,7 +419,7 @@ impl PyCharge {
     skip_from_py_object
 )]
 #[derive(Copy, Clone, Eq, Hash, PartialEq)]
-pub struct PyParticle(Particle);
+pub struct PyParticle(pub(crate) Particle);
 
 #[pymethods]
 #[allow(clippy::wrong_self_convention, non_upper_case_globals)]
@@ -692,6 +692,12 @@ impl PyParticle {
     #[staticmethod]
     fn from_geant4(name: &str) -> Option<Self> {
         Particle::from_geant4(name).map(Self)
+    }
+
+    /// Resolve a GlueX particle code. Return None for an unsupported code.
+    #[staticmethod]
+    fn from_geant3(code: usize) -> Option<Self> {
+        Particle::from_geant3(code).map(Self)
     }
 
     #[staticmethod]

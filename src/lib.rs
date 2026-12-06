@@ -7,6 +7,8 @@
 
 /// Read-only Calibration and Conditions Database access.
 pub mod ccdb;
+/// GlueX ReactionFilter topology and laddu channel construction.
+pub mod channels;
 /// Command-line entry points shared by the native and Python executables.
 pub mod cli;
 /// Shared experiment metadata, particle definitions, and parsing helpers.

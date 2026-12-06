@@ -1519,6 +1519,7 @@ dependencies = [
  "fastrand",
  "hddm",
  "hddm-rs",
+ "heck",
  "hex",
  "itertools 0.15.0",
  "laddu",

@@ -10,11 +10,13 @@ Use public names that describe the operation and take the reaction or topology a
 
 ### 1. Construct laddu channels from GlueX ReactionFilter syntax
 
+**Implemented parser and channel builder.** Select a reaction by its numeric label, expand decays, retain its optional name, source text and flags, and build a native laddu analysis channel. Tree schema factories and automatic position-to-branch binding are tracked with the Analysis and Thrown Tree work below. [ReactionFilter guide](channels.md)
+
 Treat “GlueX channel syntax” here as the numeric ReactionFilter input used by `halld_recon`. A production string uses `beam_target__products`, and a decay string uses `parent__daughters`. Config files wrap these in `ReactionN` and `ReactionN:DecayK`, with optional `:Flags` and `:Name` entries. The values are GlueX `Particle_t` IDs, so `1` is a photon, `14` is a proton, and `16` is a `K_S`. Add a checked reverse lookup using the numeric table behind `Particle.to_geant3()`. [GlueX ReactionFilter documentation](https://halldweb.jlab.org/wiki/index.php/ReactionFilter), [halld_recon parser and examples](https://github.com/JeffersonLab/halld_recon/blob/master/src/plugins/Analysis/ReactionFilter/DReaction_factory_ReactionFilter.cc#L7-L38), [gluex-rs particle codes](../src/core/particles.rs#L151)
 
-**Approved parser entry point and selection.** Use one `gluex.channels.parse_reaction_filter()` to accept a config path, a bare production string, or multiline config text and return one typed reaction. The numeric `reaction` selector refers to the `ReactionN` label in the config. With `reaction=None`, select the sole reaction automatically. For a config with several reactions, require `reaction=` and list the available reaction numbers and names in the error.
+**Approved constructor and selection.** Use `gluex.channels.Reaction` to construct a typed reaction from a config path, a bare production string, or multiline config text. The numeric `reaction` selector refers to the `ReactionN` label in the config. With `reaction=None`, select the sole reaction automatically. For a config with several reactions, require `reaction=` and list the available reaction numbers and names in the error.
 
-**Approved input signature.** Use `parse_reaction_filter(text: str | None = None, *, path: str | Path | None = None, reaction: int | None = None)`. Require exactly one of `text` and `path`. A positional string is reaction text, and `path=` accepts a string or a `Path`. Raise `TypeError` if both inputs are supplied or both are omitted.
+**Approved input signature.** Use `Reaction(text: str | None = None, *, path: str | Path | None = None, reaction: int | None = None)`. Require exactly one of `text` and `path`. A positional string is reaction text, and `path=` accepts a string or a `Path`. Raise `TypeError` if both inputs are supplied or both are omitted.
 
 Start with GlueX photoproduction. Preserve the source, ordered particle slots, decays, and flags, and lower the topology to a `laddu.Channel` with stable labels for repeated particles. Resolve raw and fitted four-vector columns separately against an optional dataset or tree schema. Reuse laddu’s channel graph to represent decays with more than two daughters. The existing `GenerationConfig.to_channel` also configures a beam source and production proposal for generation. Those inputs would still come from an explicit generation configuration. [gluex-rs generation builder](../src/generation/config.rs#L452)
 
@@ -247,10 +249,11 @@ The names and return shapes below are proposed. The examples assume that the cal
 import gluex
 import laddu as ld
 
-reaction = gluex.channels.parse_reaction_filter(
-    "Reaction1 1_14__14_16_16\n"
-    "Reaction1:Flags B4_M16\n",
-    reaction=1,
+reaction = gluex.channels.Reaction(
+    """
+    Reaction1 1_14__14_16_16
+    Reaction1:Flags B4_M16
+    """
 )
 channel = reaction.to_laddu()  # laddu.Channel
 
