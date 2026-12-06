@@ -5,6 +5,8 @@
 //! [`ccdb`] and [`rcdb`] remain available for advanced database-native reads,
 //! [`lumi`] contains histogram result types, and [`generation`] supports laddu/HDDM.
 
+/// `AmpTools` configuration inspection and model translation.
+pub mod amptools;
 /// Read-only Calibration and Conditions Database access.
 pub mod ccdb;
 /// GlueX ReactionFilter topology and laddu channel construction.

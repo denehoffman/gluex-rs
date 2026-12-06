@@ -1,3 +1,4 @@
+mod amptools;
 mod analysis_tree;
 mod calibrations;
 mod ccdb;
@@ -37,6 +38,8 @@ mod gluex {
 
     #[pymodule_export]
     use super::_console_main;
+    #[pymodule_export]
+    use super::amptools::amptools;
     #[pymodule_export]
     use super::ccdb::ccdb;
     #[pymodule_export]
@@ -108,6 +111,7 @@ mod gluex {
     fn init(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
         let modules = module.py().import("sys")?.getattr("modules")?;
         for name in [
+            "amptools",
             "ccdb",
             "channels",
             "datasets",
