@@ -42,7 +42,7 @@ pub(crate) mod io {
     pub(crate) struct WriteResult(Py<PyAny>);
     struct FormatSinkResult(Py<PyAny>);
     struct FormatSpecResult(Py<PyAny>);
-    struct DatasetInput(Py<PyAny>);
+    pub(crate) struct DatasetInput(pub(crate) Py<PyAny>);
     pub(crate) struct ExecutionInput(pub(crate) Py<PyAny>);
 
     impl<'a, 'py> FromPyObject<'a, 'py> for DatasetInput {

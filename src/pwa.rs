@@ -145,15 +145,7 @@ pub(crate) fn two_pseudoscalar_intensity(
     waves: &[TwoPseudoscalarWave],
     options: &TwoPseudoscalarOptions,
 ) -> Result<Expr, PwaError> {
-    let [first, second] = daughters else {
-        return Err(invalid(
-            "this model requires exactly two pseudoscalar daughters",
-        ));
-    };
-    let daughters = [first.as_ref(), second.as_ref()];
-    if daughters[0] == daughters[1] {
-        return Err(invalid("daughters must be distinct channel edges"));
-    }
+    let daughters = daughter_pair(daughters)?;
     let identical = pseudoscalar_identity(channel, daughters[0])?
         == pseudoscalar_identity(channel, daughters[1])?;
     let mut waves = waves.to_vec();
@@ -184,7 +176,14 @@ pub(crate) fn two_pseudoscalar_intensity(
     if let Some(scale) = &options.intensity_scale {
         validate_scalar(scale, "intensity_scale", |x| x > 0.0)?;
     }
-    let angles = photoproduction_angles(channel, daughters, recoil, options)?;
+    let angles = photoproduction_angles(
+        channel,
+        daughters,
+        recoil,
+        &options.beam,
+        options.frame,
+        &options.polarization_angle,
+    )?;
     let rotation = cis(-angles.polarization_phi);
     let strong = (1.0 + &options.polarization_magnitude).sqrt();
     let weak = (1.0 - &options.polarization_magnitude).sqrt();
@@ -308,19 +307,31 @@ fn pseudoscalar_identity(channel: &Channel, edge: &str) -> Result<Species, PwaEr
     )))
 }
 
-struct Angles {
-    costheta: Expr,
-    phi: Expr,
-    polarization_phi: Expr,
+pub(crate) fn daughter_pair(daughters: &[impl AsRef<str>]) -> Result<[&str; 2], PwaError> {
+    let [first, second] = daughters else {
+        return Err(invalid("supply exactly two daughters"));
+    };
+    let pair = [first.as_ref(), second.as_ref()];
+    if pair[0] == pair[1] {
+        return Err(invalid("daughters must be distinct channel edges"));
+    }
+    Ok(pair)
 }
 
-fn photoproduction_angles(
+pub(crate) struct Angles {
+    pub(crate) costheta: Expr,
+    pub(crate) phi: Expr,
+    pub(crate) polarization_phi: Expr,
+}
+
+pub(crate) fn photoproduction_angles(
     channel: &Channel,
     daughters: [&str; 2],
     recoil: &str,
-    options: &TwoPseudoscalarOptions,
+    beam: &str,
+    frame: Frame,
+    polarization_angle: &Expr,
 ) -> Result<Angles, PwaError> {
-    let beam = options.beam.as_str();
     if let Some(properties) = channel.properties(beam)?
         && let Ok(particle) = gluex_particle_from_external_ids(properties.ids())
         && particle != Particle::Gamma
@@ -367,8 +378,7 @@ fn photoproduction_angles(
     let beam_cm = production.vec3(beam)?;
     let recoil_cm = production.vec3(recoil)?;
     let normal_cm = beam_cm.cross(&-recoil_cm);
-    let angle = &options.polarization_angle;
-    let epsilon = Vec3::new(angle.cos(), angle.sin(), 0.0);
+    let epsilon = Vec3::new(polarization_angle.cos(), polarization_angle.sin(), 0.0);
     let polarization_phi = atan2(
         normal_cm.dot(&epsilon),
         beam_cm.unit().dot(&epsilon.cross(&normal_cm)),
@@ -381,7 +391,7 @@ fn photoproduction_angles(
     let recoil_rest = channel.p4(recoil)?.boost(&boost).vec3();
     let daughter_rest = first.boost(&boost).vec3();
     let normal = beam_rest.cross(&-recoil_rest.clone());
-    let z = match options.frame {
+    let z = match frame {
         Frame::Helicity => -recoil_rest,
         Frame::GottfriedJackson => beam_rest,
     }

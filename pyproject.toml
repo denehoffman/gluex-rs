@@ -32,6 +32,9 @@ dependencies = [
 gluex = "gluex:_console_main"
 
 [project.optional-dependencies]
+moments = [
+    "momentous>=0.2.0,<0.3; python_version >= '3.12'",
+]
 root-io = [
     "uproot>=5.7.8,<6",
 ]
