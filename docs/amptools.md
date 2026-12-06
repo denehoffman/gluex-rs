@@ -1,0 +1,68 @@
+# Import an AmpTools configuration
+
+`gluex.amptools.AmpToolsConfig(path)` loads and expands a config file. The
+object exposes its reactions, coherent sums, amplitude factors, input readers,
+and normalization file declarations. Every expanded directive and amplitude
+factor records the file and line where it was written.
+
+```python
+import gluex
+
+config = gluex.amptools.AmpToolsConfig("fit.cfg")
+for reaction in config.reactions:
+    print(reaction.name, reaction.particles)
+    for reader in reaction.datasets:
+        print(reader.keyword, reader.arguments)
+
+models = config.to_laddu()
+model = config.to_laddu(reaction="EtaPi0")
+```
+
+`to_laddu()` returns a dict of native laddu models in reaction declaration
+order. Pass `reaction=` for a single model. Models read `beam` at AmpTools index
+zero and `final_1`, `final_2`, and so on for particles in config order. Use
+`gluex.io.read_amptools(path, particles=len(reaction.particles) - 1)` with
+these column names. Pass `pol_in_beam=True` when polarization is encoded in
+the beam branches. [AmpTools event I/O](format-io.md)
+
+Read data and MC separately and choose the corresponding laddu likelihood
+terms. The reader class, arguments, and `normintfile` are available for
+inspection. The converter builds the model independently of those files.
+For the AmpTools extended likelihood with unit-weight generated MC and no
+separate background reader, divide accepted-MC row weights by the number
+of generated events before supplying them to `laddu.ExtendedNLL`.
+AmpTools also divides each data intensity by
+the data row count in the log term by default. This adds a constant to the
+objective value for a fixed sample. [AmpTools likelihood](https://github.com/mashephe/AmpTools/blob/master/AmpTools/IUAmpTools/LikelihoodCalculator.cc)
+· [AmpTools normalization integrals](https://github.com/mashephe/AmpTools/blob/master/AmpTools/IUAmpTools/NormIntInterface.cc)
+
+## Supported model syntax
+
+Use `include`, `define`, and `loop` to expand declarations. Simultaneous loop
+variables expand in lockstep. Includes can be resolved from the current
+working directory or relative to the file that includes them.
+
+The converter supports `reaction`, `sum`, `amplitude`, `initialize`,
+`constrain`, `scale`, `permute`, and floating, fixed, or bounded
+`parameter` declarations. For an amplitude with several factors, it
+multiplies the factors for each ordering, then adds those products with
+AmpTools' permutation normalization. Each term has its own scale and appears
+under its `reaction::sum::amplitude` tag. Terms interfere within each coherent
+sum. Constrained terms use the same Cartesian production parameter names,
+even across reactions. These names end in `::re` and `::im` as applicable.
+AmpTools polar initialization sets the starting Cartesian value.
+
+Supported factor classes include `Uniform`, `ComplexCoeff`, `PhaseOffset`,
+`BreitWigner`, `BreitWigner3body`, `Zlm`, `Ylm`, `TwoPSAngles`,
+`TwoPSHelicity`, `ThreePiAngles`, `ThreePiAnglesSchilling`,
+`TwoPiAngles`, and `Vec_ps_refl`.
+Use at least one `[parameter]` with `ComplexCoeff` so AmpTools initializes
+the coefficient.
+Use numeric constants for fixed polarization angles, in degrees where
+expected by AmpTools. The short forms of `Zlm` and `Vec_ps_refl` read
+the eventwise polarization columns. The vector factor supports
+`omega3pi`, `omegagpi0`, and `nobarrier`. Polarization specified by ROOT
+histogram files, Gaussian constraints, and custom likelihood directives
+produce source-located errors on conversion.
+[AmpTools config parser](https://github.com/mashephe/AmpTools/blob/master/AmpTools/IUAmpTools/ConfigFileParser.cc)
+· [GlueX amplitude catalog](https://github.com/JeffersonLab/halld_sim/tree/512830505eda3ee8dff941be389e5560b4f79765/src/libraries/AMPTOOLS_AMPS)

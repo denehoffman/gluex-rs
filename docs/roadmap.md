@@ -136,7 +136,9 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 6. AmpTools configuration import
 
-**Approved entry point.** `gluex.amptools.read_config(path)` returns an inspectable config with source locations, reaction and coherent-sum declarations, amplitude factors, and dataset roles. `config.to_laddu()` returns an ordered mapping from reaction names to `laddu.Model` objects, including for a single reaction. `config.to_laddu(reaction=...)` returns that specific model. Use consistent parameter names for coefficient ties across the models. Callers compose their likelihood in laddu with the datasets and normalization appropriate to each reaction.
+**Implemented first importer.** `gluex.amptools.AmpToolsConfig(path).to_laddu()` translates expanded fit directives and common GlueX factors. It exposes source locations and keeps the dataset declarations available alongside each reaction. [AmpTools configuration guide](amptools.md)
+
+**Approved entry point.** `gluex.amptools.AmpToolsConfig(path)` returns an inspectable config with source locations, reaction and coherent-sum declarations, amplitude factors, and dataset roles. `config.to_laddu()` returns an ordered mapping from reaction names to `laddu.Model` objects, including for a single reaction. `config.to_laddu(reaction=...)` returns that specific model. Use consistent parameter names for coefficient ties across the models. Callers compose their likelihood in laddu with the datasets and normalization appropriate to each reaction.
 
 **Agreed first-draft scope.** Cover the typical model-building keywords and multiple common amplitude classes in the first draft. Use `Zlm` as one validation fixture. Port amplitude factors to laddu expressions, starting with the event-dependent calculations that AmpTools caches as user variables. Retain parameter dependencies in the expressions and let laddu manage evaluation and caching.
 
@@ -321,7 +323,7 @@ bic = unpenalized_fit.bic(n_observations=n_events)
 **Inspect and convert a legacy AmpTools config.**
 
 ```python
-config = gluex.amptools.read_config(amptools_path)
+config = gluex.amptools.AmpToolsConfig(amptools_path)
 models = config.to_laddu()
 ```
 
