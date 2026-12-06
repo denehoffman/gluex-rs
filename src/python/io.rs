@@ -225,6 +225,11 @@ pub(crate) mod io {
 
     #[derive(Clone)]
     enum Sink {
+        AmpTools {
+            names: Vec<String>,
+            tree: String,
+            pol_in_beam: bool,
+        },
         FsRoot {
             names: Vec<String>,
             tree: String,
@@ -242,36 +247,76 @@ pub(crate) mod io {
     }
 
     impl Sink {
-        fn open(&self, path: PathBuf) -> PyResult<Box<dyn EventSink>> {
-            match self {
+        fn write_batches(
+            &self,
+            path: PathBuf,
+            batches: &Bound<'_, PyAny>,
+            schema: &Bound<'_, PyAny>,
+        ) -> PyResult<()> {
+            let mut sink: Box<dyn EventSink> = match self {
+                Self::AmpTools {
+                    names,
+                    tree,
+                    pol_in_beam,
+                } => {
+                    return super::super::amptools_root::write(
+                        &path,
+                        batches,
+                        schema,
+                        names,
+                        tree,
+                        *pol_in_beam,
+                    );
+                }
                 Self::FsRoot {
                     names,
                     tree,
                     prefix,
                     weight_branch,
-                } => Ok(Box::new(
+                } => Box::new(
                     FsRootSink::new(path, names.clone())
                         .with_tree(tree)
                         .with_prefix(prefix)
                         .with_weight_branch(weight_branch),
-                )),
+                ),
                 Self::Pawian {
                     names,
                     weights,
                     polarization,
                     order,
                     unit,
-                } => Ok(Box::new(
+                } => Box::new(
                     PawianSink::new(path, names.clone())
                         .with_weights(*weights)
                         .with_polarization(*polarization)
                         .with_order(*order)
                         .with_unit(*unit),
-                )),
-                Self::Hddm(config) => Ok(Box::new(
-                    HddmSink::new(path, config.clone()).map_err(io_error)?,
-                )),
+                ),
+                Self::Hddm(config) => {
+                    Box::new(HddmSink::new(path, config.clone()).map_err(io_error)?)
+                }
+            };
+            let schema = Arc::new(
+                Schema::new(
+                    schema.getattr("p4s")?.extract::<Vec<String>>()?,
+                    schema.getattr("scalars")?.extract::<Vec<String>>()?,
+                    true,
+                )
+                .map_err(io_error)?,
+            );
+            let result = (|| {
+                sink.begin(Arc::clone(&schema), WritePlan::default())
+                    .map_err(io_error)?;
+                for item in batches.try_iter()? {
+                    let batch = rust_batch(&item?, Arc::clone(&schema))?;
+                    sink.write_batch(&batch).map_err(io_error)?;
+                }
+                sink.finish().map_err(io_error)
+            })();
+            if result.is_err() {
+                let _ = sink.abort();
             }
+            result
         }
     }
 
@@ -333,18 +378,30 @@ pub(crate) mod io {
             source: &Bound<'_, PyAny>,
             options: &Bound<'_, PyAny>,
             plan: &Bound<'_, PyAny>,
-        ) -> PyResult<ReadBatches> {
+        ) -> PyResult<Py<PyAny>> {
             let _ = options;
+            let path: PathBuf = source.extract()?;
+            let source = self.source.as_ref().expect("reader callback has a source");
+            if let SourceConfig::AmpTools {
+                names,
+                tree,
+                pol_in_beam,
+            } = source
+                && let Some(batches) =
+                    super::super::amptools_root::read(&path, plan, names, tree, *pol_in_beam)?
+            {
+                return Ok(batches);
+            }
             let mut read_plan = ReadPlan::serial();
             read_plan.chunk_size = plan.getattr("chunk_size")?.extract()?;
-            let source = self
-                .source
-                .as_ref()
-                .expect("reader callback has a source")
-                .open(source.extract()?);
-            Ok(ReadBatches {
-                batches: Mutex::new(source.inner().batches(read_plan).map_err(io_error)?),
-            })
+            let source = source.open(path);
+            Ok(Py::new(
+                plan.py(),
+                ReadBatches {
+                    batches: Mutex::new(source.inner().batches(read_plan).map_err(io_error)?),
+                },
+            )?
+            .into_any())
         }
 
         #[pyo3(signature = (target, batches, *, options, schema, plan))]
@@ -357,32 +414,10 @@ pub(crate) mod io {
             plan: &Bound<'_, PyAny>,
         ) -> PyResult<()> {
             let _ = (options, plan);
-            let mut sink = self
-                .sink
+            self.sink
                 .as_ref()
                 .expect("writer callback has a sink")
-                .open(target)?;
-            let schema = Arc::new(
-                Schema::new(
-                    schema.getattr("p4s")?.extract::<Vec<String>>()?,
-                    schema.getattr("scalars")?.extract::<Vec<String>>()?,
-                    true,
-                )
-                .map_err(io_error)?,
-            );
-            let result = (|| {
-                sink.begin(Arc::clone(&schema), WritePlan::default())
-                    .map_err(io_error)?;
-                for item in batches.try_iter()? {
-                    let batch = rust_batch(&item?, Arc::clone(&schema))?;
-                    sink.write_batch(&batch).map_err(io_error)?;
-                }
-                sink.finish().map_err(io_error)
-            })();
-            if result.is_err() {
-                let _ = sink.abort();
-            }
-            result
+                .write_batches(target, batches, schema)
         }
     }
 
@@ -658,7 +693,9 @@ pub(crate) mod io {
         }
     }
 
-    /// AmpTools reader specification for laddu's external format interface.
+    /// AmpTools reader and writer specification for laddu datasets.
+    ///
+    /// Writing requires the optional `root-io` extra.
     #[pyfunction]
     #[pyo3(signature = (*, particles, final_state_names=None, tree="kin", pol_in_beam=false))]
     fn amptools_format(
@@ -668,12 +705,18 @@ pub(crate) mod io {
         tree: &str,
         pol_in_beam: bool,
     ) -> PyResult<FormatSpecResult> {
+        let names = labels(particles, final_state_names)?;
         let source = SourceConfig::AmpTools {
-            names: labels(particles, final_state_names)?,
+            names: names.clone(),
             tree: tree.into(),
             pol_in_beam,
         };
-        build_format(py, "amptools", "root", Some(source), None).map(FormatSpecResult)
+        let sink = Sink::AmpTools {
+            names,
+            tree: tree.into(),
+            pol_in_beam,
+        };
+        build_format(py, "amptools", "root", Some(source), Some(sink)).map(FormatSpecResult)
     }
 
     /// FSRoot reader and writer specification for laddu datasets.
@@ -904,6 +947,43 @@ pub(crate) mod io {
             execution.as_ref().map(|value| value.0.bind(py)),
         )
         .map(DatasetResult)
+    }
+
+    /// Write a laddu dataset to a native AmpTools TTree (requires the `root-io` extra).
+    ///
+    /// By default the beam four-vector is preserved. Set `pol_in_beam=True` to
+    /// store linear polarization from the dataset in the transverse beam branches.
+    #[pyfunction]
+    #[pyo3(signature = (dataset, path, *, particles, final_state_names=None, tree="kin", pol_in_beam=false, output="auto", chunk_size=None, execution=None))]
+    fn write_amptools(
+        py: Python<'_>,
+        dataset: DatasetInput,
+        path: PathBuf,
+        particles: usize,
+        final_state_names: Option<Vec<String>>,
+        tree: &str,
+        pol_in_beam: bool,
+        output: &str,
+        chunk_size: Option<usize>,
+        execution: Option<ExecutionInput>,
+    ) -> PyResult<WriteResult> {
+        let sink = Sink::AmpTools {
+            names: labels(particles, final_state_names)?,
+            tree: tree.into(),
+            pol_in_beam,
+        };
+        write_dataset(
+            py,
+            dataset.0.bind(py),
+            path,
+            sink,
+            "amptools",
+            "root",
+            output,
+            chunk_size,
+            execution.as_ref().map(|value| value.0.bind(py)),
+        )
+        .map(WriteResult)
     }
 
     /// Write a laddu dataset to an FSRoot tree.
