@@ -126,11 +126,13 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 5. Angular moments through momentous
 
+**Implemented two-body adapter.** `gluex.moments.event_sample()` shares the PWA frame expressions, preserves signed row weights, and groups linked accepted MC by its generated parent. Install the `moments` extra on Python 3.12 or newer. [Angular moments guide](moments.md)
+
 **Approved adapter boundary.** Add an optional `gluex.moments.event_sample()` that takes a `laddu.Dataset` and returns a native `momentous.EventSample`. Share the GlueX frame and linear-polarization expressions with the PWA builder and preserve the dataset's stored weights. Use `daughters=` for the decay products. The first angular adapter follows the two-body moment conventions. Callers use momentous directly for the basis, acceptance, coordinate response, MC uncertainty model, and extraction result. Select mass and momentum-transfer bins on the input datasets before creating samples.
 
 **Approved grouping default.** Use recognized GlueX source-entry identity to group reconstructed combinations. For linked accepted MC, use the generated-parent identity that its rows share with the thrown dataset. Use the thrown dataset's own source-entry identity for generated MC. Accept explicit `events=` for alternate groupings and require it when the expected provenance is unavailable. Ordinary `(run_number, event_number)` alone can be ambiguous for merged MC. Choosing shared IDs and choosing truth or reconstructed coordinates are separate decisions when constructing a `momentous.Acceptance`.
 
-**Validation.** Compare a polarized toy with direct momentous use. Verify daughter ordering, frame, and the polarization angle relative to the production plane. Include grouped accepted hypotheses and signed stored weights. Verify a common laddu version when packaging the optional integration. momentous requires Python 3.12 while gluex-rs currently supports 3.11. [momentous extraction guide](https://github.com/denehoffman/momentous/blob/8d726b374734dd07ef056e07981a865c5bcb9cf7/docs/extraction.md), [momentous package and examples](https://pypi.org/project/momentous/), [GlueX moment analysis reference](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=6124), [gluex-rs package metadata](../pyproject.toml)
+**Validation.** Polarized toys check both frames, daughter order, the production-plane angle, signed weights, and grouped accepted hypotheses. Compare the linked response, extracted moments, and covariance with direct momentous 0.2 use on laddu 0.31. [Angular moments guide](moments.md), [GlueX moment analysis reference](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=6124)
 
 ### 6. AmpTools configuration import
 
