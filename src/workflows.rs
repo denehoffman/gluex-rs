@@ -15,10 +15,13 @@ use crate::{
     },
 };
 use chrono::{DateTime, Utc};
+use laddu::prelude::{
+    AreaUnit, LikelihoodError, Luminosity as LadduLuminosity, next_uncertainty_source_id,
+};
 use thiserror::Error;
 
 /// Stable identifier for the implemented luminosity procedure.
-pub const LUMINOSITY_PROCEDURE_VERSION: &str = "gluex-luminosity-v2";
+pub const LUMINOSITY_PROCEDURE_VERSION: &str = "gluex-luminosity-v3";
 const LUMINOSITY_REFERENCES: &[&str] = &[
     "pair production and converter radiation-length scaling: https://doi.org/10.1103/RevModPhys.46.815 (section IV.B-D)",
     "coherent-energy windows: CCDB /PHOTON_BEAM/coherent_energy",
@@ -26,6 +29,7 @@ const LUMINOSITY_REFERENCES: &[&str] = &[
 const LUMINOSITY_ASSUMPTIONS: &[&str] = &[
     "nominal liquid-hydrogen target length is 29.5 cm",
     "CCDB /TARGET/density is expressed in mg/cm^3 and its uncertainty has the same unit",
+    "a reused flux histogram shares its counting uncertainty with every use of that source run",
     "target density uncertainty is shared by runs using the same CCDB assignment; distinct assignments are treated as independent",
     "the luminosity error includes tagged counting and target density with pair-spectrometer acceptance, converter thickness and livetime held fixed",
     "photon-energy bin edges are expressed in GeV and tagged luminosity is reported in inverse picobarns",
@@ -204,7 +208,7 @@ impl LuminosityQuery {
         let mut resolved =
             resolve_reconstruction(&resolution_runs, &self.reconstruction, source_opened_at)?;
         let mut histograms = empty_histograms(&self.edges)?;
-        let mut target_density_shifts = BTreeMap::new();
+        let mut source_multiplicities = BTreeMap::new();
         let mut used_runs = Vec::new();
         let mut excluded_runs = Vec::new();
         let mut substitutions = Vec::new();
@@ -219,8 +223,8 @@ impl LuminosityQuery {
                 excluded_runs.push((run, reason));
                 continue;
             }
-            if let Some(run_luminosity) = batch.runs.get(&run) {
-                add_run_luminosity(&mut histograms, &mut target_density_shifts, run_luminosity)?;
+            if batch.runs.contains_key(&run) {
+                *source_multiplicities.entry(run).or_insert(0.0) += 1.0;
                 used_runs.push(run);
                 continue;
             }
@@ -241,34 +245,26 @@ impl LuminosityQuery {
                     run,
                     input: "explicit fallback run",
                 })?;
-                let fallback_luminosity = self.fallback_luminosity(
+                self.ensure_fallback_luminosity(
                     fallback_run,
                     &calculator,
                     &mut batch,
                     &mut resolved,
                     source_opened_at,
                 )?;
-                add_run_luminosity(
-                    &mut histograms,
-                    &mut target_density_shifts,
-                    fallback_luminosity,
-                )?;
+                *source_multiplicities.entry(fallback_run).or_insert(0.0) += 1.0;
                 used_runs.push(run);
                 substitutions.push((run, fallback_run));
                 continue;
             }
             return Err(LuminosityError::MissingRunInput { run, input }.into());
         }
-        let luminosity = &mut histograms.tagged_luminosity;
-        let counting_errors = luminosity.errors().to_vec();
-        for (bin, &counting_error) in counting_errors.iter().enumerate() {
-            let error = target_density_shifts
-                .values()
-                .fold(counting_error, |error, shifts| error.hypot(shifts[bin]));
-            luminosity
-                .set_error(bin, error)
-                .map_err(LuminosityError::from)?;
-        }
+        let (counting_errors, target_density_shifts) = accumulate_luminosity(
+            &mut histograms,
+            &batch,
+            source_multiplicities,
+            &self.execution,
+        )?;
         let report = LuminosityReport {
             selected_runs: self.runs.numbers().to_vec(),
             used_runs,
@@ -329,14 +325,14 @@ impl LuminosityQuery {
         Ok(calculator.fetch_each(&self.edges, &context, &self.execution)?)
     }
 
-    fn fallback_luminosity<'a>(
+    fn ensure_fallback_luminosity(
         &self,
         run: RunNumber,
         calculator: &Luminosity,
-        batch: &'a mut LuminosityBatch,
+        batch: &mut LuminosityBatch,
         resolved: &mut BTreeMap<RunPeriod, RESTVersionContext>,
         source_opened_at: DateTime<Utc>,
-    ) -> Result<&'a RunLuminosity, WorkflowError> {
+    ) -> Result<(), WorkflowError> {
         if self.polarized && !batch.runs.contains_key(&run) && !batch.missing.contains_key(&run) {
             let status = calculator.coherent_beam_status(&[run], &self.execution)?;
             match status.get(&run) {
@@ -363,8 +359,10 @@ impl LuminosityQuery {
             batch.missing.extend(fallback.missing);
             resolved.extend(fallback_context);
         }
-        batch.runs.get(&run).ok_or_else(|| {
-            LuminosityError::MissingRunInput {
+        if batch.runs.contains_key(&run) {
+            Ok(())
+        } else {
+            Err(LuminosityError::MissingRunInput {
                 run,
                 input: batch
                     .missing
@@ -372,8 +370,8 @@ impl LuminosityQuery {
                     .copied()
                     .unwrap_or("fallback luminosity inputs"),
             }
-            .into()
-        })
+            .into())
+        }
     }
 
     fn provenance(
@@ -464,32 +462,96 @@ fn empty_histograms(edges: &[f64]) -> Result<FluxHistograms, LuminosityError> {
     })
 }
 
-fn add_histogram(target: &mut Histogram, value: &Histogram) -> Result<(), LuminosityError> {
+fn add_histogram(
+    target: &mut Histogram,
+    value: &Histogram,
+    multiplicity: f64,
+) -> Result<(), LuminosityError> {
     for index in 0..target.bins() {
-        target.set_count(index, target.counts()[index] + value.counts()[index])?;
-        target.set_error(index, target.errors()[index].hypot(value.errors()[index]))?;
+        target.set_count(
+            index,
+            multiplicity.mul_add(value.counts()[index], target.counts()[index]),
+        )?;
+        target.set_error(
+            index,
+            target.errors()[index].hypot(multiplicity * value.errors()[index]),
+        )?;
     }
     Ok(())
 }
 
+type DensityShifts = BTreeMap<Id, Vec<f64>>;
+
+fn accumulate_luminosity(
+    target: &mut FluxHistograms,
+    batch: &LuminosityBatch,
+    source_multiplicities: BTreeMap<RunNumber, f64>,
+    execution: &ExecutionOptions,
+) -> Result<(Vec<f64>, DensityShifts), WorkflowError> {
+    let mut density_shifts = BTreeMap::new();
+    for (source, multiplicity) in source_multiplicities {
+        if execution.interrupted() {
+            return Err(WorkflowError::Interrupted);
+        }
+        add_run_luminosity(
+            target,
+            &mut density_shifts,
+            &batch.runs[&source],
+            multiplicity,
+        )?;
+    }
+    let luminosity = &mut target.tagged_luminosity;
+    let counting_errors = luminosity.errors().to_vec();
+    for (bin, &counting_error) in counting_errors.iter().enumerate() {
+        let error = density_shifts
+            .values()
+            .fold(counting_error, |error, shifts| error.hypot(shifts[bin]));
+        luminosity
+            .set_error(bin, error)
+            .map_err(LuminosityError::from)?;
+    }
+    Ok((counting_errors, density_shifts))
+}
+
 fn add_run_luminosity(
     target: &mut FluxHistograms,
-    target_density_shifts: &mut BTreeMap<Id, Vec<f64>>,
+    target_density_shifts: &mut DensityShifts,
     run: &RunLuminosity,
+    multiplicity: f64,
 ) -> Result<(), LuminosityError> {
     let value = &run.histograms;
-    add_histogram(&mut target.tagged_flux, &value.tagged_flux)?;
-    add_histogram(&mut target.tagm_flux, &value.tagm_flux)?;
-    add_histogram(&mut target.tagh_flux, &value.tagh_flux)?;
-    add_histogram(&mut target.tagged_luminosity, &value.tagged_luminosity)?;
+    add_histogram(&mut target.tagged_flux, &value.tagged_flux, multiplicity)?;
+    add_histogram(&mut target.tagm_flux, &value.tagm_flux, multiplicity)?;
+    add_histogram(&mut target.tagh_flux, &value.tagh_flux, multiplicity)?;
+    add_histogram(
+        &mut target.tagged_luminosity,
+        &value.tagged_luminosity,
+        multiplicity,
+    )?;
     let counts = value.tagged_luminosity.counts();
     let shifts = target_density_shifts
         .entry(run.density_assignment)
         .or_insert_with(|| vec![0.0; counts.len()]);
     for (shift, count) in shifts.iter_mut().zip(counts) {
-        *shift += count * run.density_relative_error;
+        *shift = (multiplicity * count).mul_add(run.density_relative_error, *shift);
     }
     Ok(())
+}
+
+fn aligned_energy_edge(edges: &[f64], energy: f64) -> Result<usize, LikelihoodError> {
+    let tolerance = 4.0 * f64::EPSILON * energy.abs().max(1.0);
+    edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| (index, (edge - energy).abs()))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .filter(|&(_, distance)| distance <= tolerance)
+        .map(|(index, _)| index)
+        .ok_or_else(|| {
+            LikelihoodError::InvalidCrossSection(format!(
+                "luminosity energy bound {energy} GeV must align with a histogram bin edge"
+            ))
+        })
 }
 
 /// Reproducibility information retained by a luminosity result.
@@ -633,7 +695,7 @@ impl LuminosityReport {
 pub struct LuminosityResult {
     histograms: FluxHistograms,
     counting_errors: Vec<f64>,
-    target_density_shifts: BTreeMap<Id, Vec<f64>>,
+    target_density_shifts: DensityShifts,
     provenance: LuminosityProvenance,
     report: LuminosityReport,
 }
@@ -654,6 +716,48 @@ impl LuminosityResult {
     #[must_use]
     pub const fn target_density_shifts(&self) -> &BTreeMap<Id, Vec<f64>> {
         &self.target_density_shifts
+    }
+    /// Integrate whole energy bins in `GeV` and return a laddu luminosity in inverse picobarns.
+    /// By default the result has a fresh uncertainty identity. Pass the same `source_id` to
+    /// conversions whose total normalization uncertainties should be fully correlated.
+    ///
+    /// # Errors
+    /// Returns an error when the range is invalid or unaligned, or the integrated luminosity
+    /// or its uncertainty cannot be represented by laddu.
+    pub fn to_laddu(
+        &self,
+        energy_range: (f64, f64),
+        source_id: Option<u64>,
+    ) -> Result<LadduLuminosity, LikelihoodError> {
+        let (low, high) = energy_range;
+        if !low.is_finite() || !high.is_finite() || low >= high {
+            return Err(LikelihoodError::InvalidCrossSection(
+                "luminosity energy range must have finite, increasing bounds".to_owned(),
+            ));
+        }
+        let histogram = &self.histograms.tagged_luminosity;
+        let start = aligned_energy_edge(histogram.bin_edges(), low)?;
+        let end = aligned_energy_edge(histogram.bin_edges(), high)?;
+        if start >= end {
+            return Err(LikelihoodError::InvalidCrossSection(
+                "luminosity energy range must span at least one whole bin".to_owned(),
+            ));
+        }
+        let value = histogram.counts()[start..end].iter().sum();
+        let counting_error = self.counting_errors[start..end]
+            .iter()
+            .copied()
+            .fold(0.0, f64::hypot);
+        let error = self
+            .target_density_shifts
+            .values()
+            .fold(counting_error, |error, shifts| {
+                error.hypot(shifts[start..end].iter().sum())
+            });
+        LadduLuminosity::new(value, AreaUnit::Picobarn)?.with_relative_uncertainty(
+            error / value,
+            source_id.unwrap_or_else(next_uncertainty_source_id),
+        )
     }
     /// Inputs, reconstruction selections, procedure identity, references and exceptions.
     #[must_use]

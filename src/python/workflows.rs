@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use pyo3::{
+    exceptions::PyValueError,
+    inspect::PyStaticExpr,
     prelude::*,
     types::{PyAny, PyDict},
 };
@@ -13,6 +15,19 @@ use super::{
     tuple::TypedTuple,
 };
 use crate::{Id, LuminosityQuery, LuminosityResult, RunNumber, Workflows};
+
+struct LadduLuminosity(Py<PyAny>);
+
+impl<'py> IntoPyObject<'py> for LadduLuminosity {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+    const OUTPUT_TYPE: PyStaticExpr = pyo3::type_hint_identifier!("laddu", "Luminosity");
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        Ok(self.0.into_bound(py))
+    }
+}
 
 /// Canonical GlueX workflows bound to one source generation.
 #[pyclass(name = "Workflows", module = "gluex", frozen)]
@@ -121,6 +136,33 @@ impl PyLuminosityResult {
     #[getter]
     fn target_density_shifts(&self) -> BTreeMap<Id, Vec<f64>> {
         self.0.target_density_shifts().clone()
+    }
+
+    /// Integrate whole energy bins in GeV and return a laddu luminosity in inverse picobarns.
+    /// Pass the same source ID when the total uncertainty should be fully correlated.
+    #[pyo3(signature = (*, energy_range, source_id=None))]
+    fn to_laddu(
+        &self,
+        py: Python<'_>,
+        energy_range: (f64, f64),
+        source_id: Option<u64>,
+    ) -> PyResult<LadduLuminosity> {
+        // Python laddu allocates its own IDs in the upper half of u64.
+        let source_id = source_id.unwrap_or_else(|| fastrand::u64(1..(1_u64 << 63)));
+        let exposure = self
+            .0
+            .to_laddu(energy_range, Some(source_id))
+            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+        let laddu = py.import("laddu")?;
+        let unit = laddu.getattr("AreaUnit")?.getattr("PICOBARN")?;
+        let exposure = laddu
+            .getattr("Luminosity")?
+            .call1((exposure.value(), unit))?
+            .call_method1(
+                "with_relative_uncertainty",
+                (exposure.relative_uncertainty(), source_id),
+            )?;
+        Ok(LadduLuminosity(exposure.unbind()))
     }
 
     #[getter]

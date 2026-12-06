@@ -8,6 +8,7 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 import gluex
+import laddu
 import pytest
 from gluex import RESTVersionSelection, RunPeriod
 
@@ -39,7 +40,7 @@ def test_root_luminosity_workflow_retains_run_and_procedure_evidence() -> None:
     assert result.report.used_runs == (50685,)
     assert result.report.excluded_runs == ()
     assert result.report.complete
-    assert result.provenance.procedure_version == 'gluex-luminosity-v2'
+    assert result.provenance.procedure_version == 'gluex-luminosity-v3'
     assert result.provenance.procedure_status == 'canonical'
     assert any('pair production' in reference for reference in result.provenance.references)
     assert any('target length' in assumption for assumption in result.provenance.assumptions)
@@ -55,6 +56,33 @@ def test_root_luminosity_workflow_retains_run_and_procedure_evidence() -> None:
     assert 'periods' in repr(result.provenance.requested_reconstruction)
     assert result.provenance.calibration_default_as_of.tzinfo is not None
     assert result.provenance.resolved_reconstruction['F18'][0] == 'default'
+
+
+def test_laddu_luminosity_integrates_whole_bins_with_shared_density() -> None:
+    gx = gluex.open()
+    runs = gx.runs.select(50685).collect()
+    result = gx.luminosity(runs, reconstruction=RunPeriod('f18').rest(2), edges=[8.0, 8.5, 8.94, 9.0]).compute()
+
+    exposure = result.to_laddu(energy_range=(8.5, math.nextafter(9.0, 0.0)), source_id=42)
+    assert isinstance(exposure, laddu.Luminosity)
+    assert exposure.unit == laddu.AreaUnit.PICOBARN
+    assert exposure.source_id == 42
+    assert exposure.value == pytest.approx(TAGGED_LUMINOSITY)
+    counting = math.hypot(*result.counting_errors[1:])
+    density = TAGGED_LUMINOSITY * 0.35 / 70.92
+    assert exposure.relative_uncertainty == pytest.approx(math.hypot(counting, density) / TAGGED_LUMINOSITY)
+    first = result.to_laddu(energy_range=(8.5, 9.0))
+    second = result.to_laddu(energy_range=(8.5, 9.0))
+    assert first.source_id is not None
+    assert second.source_id is not None
+    assert first.source_id != second.source_id
+
+    with pytest.raises(ValueError, match='must align with a histogram bin edge'):
+        result.to_laddu(energy_range=(8.6, 9.0))
+    with pytest.raises(ValueError, match='must have finite, increasing bounds'):
+        result.to_laddu(energy_range=(9.0, 8.5))
+    with pytest.raises(ValueError, match='luminosity must be finite and positive'):
+        result.to_laddu(energy_range=(8.0, 8.5))
 
 
 def test_concise_workflow_navigation_matches_explicit_path() -> None:
