@@ -50,6 +50,32 @@ def test_thrown_tree_rejects_ambiguous_partial_selection() -> None:
         list(dataset.batches())
 
 
+def test_reaction_schema_follows_stored_thrown_parent_links() -> None:
+    reaction = gluex.channels.Reaction('1_14__14_16_16')
+    schema = gluex.io.ThrownTreeSchema(reaction=reaction)
+    assert list(schema.p4s) == [slot.name for slot in reaction.slots if slot.name != 'target']
+    assert schema.p4s['proton'].primary
+    assert schema.p4s['pi_plus_1'].pdg_id == 211
+    assert schema.p4s['pi_plus_1'].parent == 'k_short_1'
+    batch = next(iter(gluex.io.read_thrown_tree(FIXTURE, schema=schema).batches()))
+    np.testing.assert_array_equal(batch.p4s['pi_plus_1'][:, 0], [2, 14])
+    np.testing.assert_array_equal(batch.p4s['pi_plus_2'][:, 0], [4, 12])
+
+    extra_primary = gluex.channels.Reaction('1_14__14_16_16_8')
+    schema = gluex.io.ThrownTreeSchema(reaction=extra_primary)
+    dataset = gluex.io.read_thrown_tree(FIXTURE, schema=schema)
+    with pytest.raises(laddu.LadduError, match=r'PDG ID 211 with no stored parent.*found 0'):
+        list(dataset.batches())
+
+
+def test_thrown_schema_constructor_requires_one_input() -> None:
+    reaction = gluex.channels.Reaction('1_14__14_m0')
+    with pytest.raises(TypeError, match='exactly one of p4s or reaction'):
+        gluex.io.ThrownTreeSchema()
+    with pytest.raises(TypeError, match='exactly one of p4s or reaction'):
+        gluex.io.ThrownTreeSchema({}, reaction=reaction)
+
+
 def test_thrown_schema_rejects_parent_cycles() -> None:
     p4 = gluex.io.ThrownTreeP4
     with pytest.raises(ValueError, match='cycle in Thrown Tree schema parent slots'):

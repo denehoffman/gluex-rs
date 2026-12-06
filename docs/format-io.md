@@ -44,7 +44,22 @@ The Pawian reader decodes successive batches of up to 4,096 events and honors sm
 
 ## GlueX Analysis Trees
 
-Install `gluex-rs[root-io]` to enable the uproot-backed reader. The reader works without CERN ROOT or PyROOT. Inspect the tree to see its branches, particle slots, and available measured and fitted four-vectors. Then declare the four-vectors you want in the output.
+Install `gluex-rs[root-io]` to enable the uproot-backed reader. The reader works without CERN ROOT or PyROOT. If you have the ReactionFilter config, build a schema from the reaction and the inspected tree. The dataset and `reaction.to_laddu()` use the same particle names. [ReactionFilter guide](channels.md)
+
+```python
+import gluex
+import laddu
+
+reaction = gluex.channels.Reaction(path="launch.conf", reaction=1)
+tree = gluex.io.inspect_tree("analysis.root")
+schema = gluex.io.AnalysisTreeSchema(reaction=reaction, tree=tree)
+data = gluex.io.read_analysis_tree("analysis.root", schema=schema)
+data.write_to(laddu.ParquetSink("analysis.parquet"))
+```
+
+The factory checks particle positions, species, and parent links against the tree metadata. It projects the beam and detected final particles, using fitted four-vectors by default. Pass `kinematics=gluex.io.AnalysisTreeKinematics.Measured` for measured four-vectors. Every projected slot must supply the chosen source. You can reuse the schema across files from the same reaction. The reader resolves the branches against each file's metadata.
+
+Use an explicit schema for trees without reaction metadata or to mix measured and fitted four-vectors in one projection. Inspect the tree to see which fields it supplies.
 
 ```python
 import gluex
@@ -67,7 +82,16 @@ The schema includes available standard fields by default, including fit χ² and
 
 ## GlueX Thrown Trees
 
-With `gluex-rs[root-io]` installed, declare the generated four-vectors you want. `p4.beam()` selects the stored beam four-vector. `p4.particle()` selects a species using `gluex.Particle`.
+With `gluex-rs[root-io]` installed, use the same ReactionFilter reaction to select generated four-vectors.
+
+```python
+schema = gluex.io.ThrownTreeSchema(reaction=reaction)
+generated = gluex.io.read_thrown_tree("thrown.root", schema=schema)
+```
+
+The factory selects the stored beam and the reaction's known products, including stored decay parents and particles marked as missing in the Analysis Tree. It skips the stationary target and the unspecified inclusive system `m0`. Direct production products require no stored parent. Daughters require the corresponding parent slot, even when the tree lists the daughter first. Use an explicit schema when the generator or tree writer omits an intermediate particle in the reaction.
+
+For an explicit schema, `p4.beam()` selects the stored beam four-vector and `p4.particle()` selects a species using `gluex.Particle`.
 
 ### Select a decay product with `parent=`
 

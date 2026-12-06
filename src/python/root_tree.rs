@@ -134,6 +134,16 @@ impl RootTree {
         Ok((!object.is_none()).then_some(object))
     }
 
+    pub(super) fn user_info_string_map(
+        &self,
+        py: Python<'_>,
+        name: &str,
+    ) -> PyResult<Option<BTreeMap<String, String>>> {
+        analysis_root(py)?
+            .call_method1("user_info_string_map", (self.tree.bind(py), name))?
+            .extract()
+    }
+
     fn read_block(&self, py: Python<'_>, branches: &[String], start: u64) -> PyResult<Py<PyDict>> {
         let stop = start.saturating_add(ENTRIES_PER_READ).min(self.entries);
         let options = PyDict::new(py);
