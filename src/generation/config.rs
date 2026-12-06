@@ -452,7 +452,7 @@ impl GenerationConfig {
     pub fn to_channel(&self) -> GenerationConfigResult<Channel> {
         self.validate()?;
         let mut channel = Channel::new(self.name.clone());
-        let beam_properties = particle_properties(Particle::Gamma);
+        let beam_properties = Particle::Gamma.laddu_properties();
         channel
             .edge(&self.beam.name)
             .p4(Vec4::event(&self.beam.name))
@@ -461,7 +461,7 @@ impl GenerationConfig {
             .output()
             .set_beam_id()
             .map_err(|error| GenerationConfigError::Laddu(error.to_string()))?;
-        let target_properties = particle_properties(Particle::Proton);
+        let target_properties = Particle::Proton.laddu_properties();
         channel
             .edge(&self.target.name)
             .p4(Vec4::event(&self.target.name))
@@ -1120,23 +1120,14 @@ impl fmt::Display for ParticleReference {
     }
 }
 
-fn particle_properties(particle: Particle) -> ParticleProperties {
-    ParticleProperties::unknown()
-        .with_name(particle.to_string())
-        .with_mass(particle.particle_mass())
-        .with_id(
-            "pdg",
-            i64::try_from(particle.to_pdg()).expect("PDG code fits i64"),
-        )
-        .with_id("gluex", particle.to_particle_type())
-}
-
 fn add_node(channel: &mut Channel, node: &ParticleNode) -> GenerationConfigResult<()> {
     let mut edge = channel.edge(&node.name);
     if let Some(reference) = &node.particle {
-        edge.properties(&particle_properties(resolve_particle(reference).map_err(
-            |message| invalid(format!("particle `{}`", node.name), message),
-        )?));
+        edge.properties(
+            &resolve_particle(reference)
+                .map_err(|message| invalid(format!("particle `{}`", node.name), message))?
+                .laddu_properties(),
+        );
     } else if let Some(MassDistribution::Fixed { value }) = node.mass {
         edge.properties(
             &ParticleProperties::unknown()

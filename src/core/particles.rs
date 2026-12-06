@@ -144,6 +144,25 @@ pub enum Particle {
 }
 
 impl Particle {
+    /// Resolve a GlueX `Particle_t` code from the GEANT3 particle table.
+    pub fn from_geant3(code: usize) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|particle| particle.to_geant3() == code)
+    }
+
+    pub(crate) fn laddu_properties(self) -> ParticleProperties {
+        ParticleProperties::unknown()
+            .with_name(self.to_string())
+            .with_mass(self.particle_mass())
+            .with_id(
+                "pdg",
+                i64::try_from(self.to_pdg()).expect("PDG code fits i64"),
+            )
+            .with_id("gluex", self.to_particle_type())
+    }
+
     pub fn is_unknown(&self) -> bool {
         matches!(self, Self::UnknownParticle)
     }

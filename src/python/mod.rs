@@ -1,6 +1,7 @@
 mod analysis_tree;
 mod calibrations;
 mod ccdb;
+mod channels;
 mod core;
 mod dataframe;
 mod exceptions;
@@ -34,6 +35,8 @@ mod gluex {
     use super::_console_main;
     #[pymodule_export]
     use super::ccdb::ccdb;
+    #[pymodule_export]
+    use super::channels::channels;
     #[pymodule_export]
     use super::core::{
         PyCalibratedRunPeriod, PyCharge, PyDetectorSystem, PyHistogram, PyParticle, PyPolarization,
@@ -94,7 +97,7 @@ mod gluex {
     #[pymodule_init]
     fn init(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
         let modules = module.py().import("sys")?.getattr("modules")?;
-        for name in ["ccdb", "generation", "io", "lumi", "rcdb"] {
+        for name in ["ccdb", "channels", "generation", "io", "lumi", "rcdb"] {
             modules.set_item(format!("gluex.{name}"), module.getattr(name)?)?;
         }
         Ok(())
