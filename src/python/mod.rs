@@ -11,6 +11,7 @@ mod generation;
 mod io;
 mod lumi;
 mod mc_link;
+mod pwa;
 mod raw;
 mod rcdb;
 mod root_tree;
@@ -56,6 +57,8 @@ mod gluex {
     use super::io::io;
     #[pymodule_export]
     use super::lumi::lumi;
+    #[pymodule_export]
+    use super::pwa::pwa;
     #[pymodule_export]
     use super::rcdb::rcdb;
 
@@ -107,6 +110,7 @@ mod gluex {
             "generation",
             "io",
             "lumi",
+            "pwa",
             "rcdb",
         ] {
             modules.set_item(format!("gluex.{name}"), module.getattr(name)?)?;
