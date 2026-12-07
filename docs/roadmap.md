@@ -188,6 +188,8 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 11. Diagnostic plots
 
+**Implemented.** The Matplotlib helpers plot kinematic-fit quality and reaction-based mass combinations with common data and accepted MC bins. The figures show invalid rows and range overflows, and each mass panel identifies how its range was chosen. [Diagnostic plotting guide](plotting.md)
+
 **Approved direct plotting API.** `gluex.plotting.plot_kinfit_quality(data, mc=..., cut=...)` reads χ² and NDF from the standard Analysis Tree schema fields. Plot one count per valid combo by default, use common bins for data and accepted MC, and make event weighting and normalization opt-in. Draw the optional cut as a reference line without filtering the input. Report invalid rows, including zero NDF. Fit-projection goodness of fit is a separate calculation. Callers can compute raw histograms independently when needed. [`K_S K_S` input branches](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/ingest.py)
 
 **Approved mass combinations.** `gluex.plotting.plot_mass_combinations(data, reaction)` enumerates all subsets of two or more final-state leaves in a deterministic order, including the full set. Repeated species stay distinct by named slot. Use `particles=` to choose a different pool, including reconstructed parents, and `sizes=` to restrict the subset sizes. Reject a pool containing both a parent and a descendant to prevent double-counting. [GlueX FSRoot analysis examples](https://halldweb1.jlab.org/wiki/index.php/FSRoot)

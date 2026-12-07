@@ -15,6 +15,7 @@ mod laddu_types;
 mod lumi;
 mod mc_link;
 mod moments;
+mod plotting;
 mod pwa;
 mod raw;
 mod rcdb;
@@ -66,6 +67,8 @@ mod gluex {
     use super::lumi::lumi;
     #[pymodule_export]
     use super::moments::moments;
+    #[pymodule_export]
+    use super::plotting::plotting;
     #[pymodule_export]
     use super::pwa::pwa;
     #[pymodule_export]
@@ -123,6 +126,7 @@ mod gluex {
             "io",
             "lumi",
             "moments",
+            "plotting",
             "pwa",
             "rcdb",
             "systematics",
