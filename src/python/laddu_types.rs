@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use laddu::prelude::{Channel, CompiledModel, Expr, L, M, Parity};
+use laddu::prelude::{Channel, CompiledModel, Expr, L, M, Parity, Vec4};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     inspect::{PyStaticExpr, PyStaticOperator},
@@ -28,6 +28,7 @@ laddu_type!(Expr, "Expr");
 laddu_type!(L, "L");
 laddu_type!(M, "M");
 laddu_type!(Parity, "Parity");
+laddu_type!(Vec4, "Vec4");
 
 pub(crate) struct LadduInput<T>(pub(crate) T);
 

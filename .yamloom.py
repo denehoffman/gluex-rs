@@ -62,7 +62,7 @@ release_workflow = Workflow(
                     'uv venv',
                     '. .venv/bin/activate',
                     'echo PATH=$PATH >> $GITHUB_ENV',
-                    'uvx maturin develop --uv --generate-stubs --extras root-io,tests',
+                    'uvx maturin develop --uv --generate-stubs --extras root-io,plots,tests',
                 ),
                 script('uvx ruff@0.17.6 check .yamloom.py python src/python'),
                 script('uvx ty@1.2.0 check python/tests'),

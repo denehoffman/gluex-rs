@@ -20,6 +20,7 @@ If you already know RCDB and CCDB, the central idea is straightforward: open bot
 - [Generate standalone HDDM events](docs/generation.md)
 - [Read and write AmpTools, FSRoot, and Pawian events](docs/format-io.md)
 - [Compare systematic variations with the Barlow diagnostic](docs/systematics.md)
+- [Plot kinematic-fit quality and invariant masses](docs/plotting.md)
 
 ## Ten-line Python example
 
