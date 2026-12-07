@@ -53,3 +53,6 @@ magnitude and phase parameters named after the wave tag.
 For an extended fit, pass a positive real `intensity_scale=` expression.
 It multiplies the complete intensity once. Use a positive parameterization
 or fit bounds when the scale varies.
+
+For a shape-only example that scans lasso and ridge penalties and validates an
+unpenalized refit, see [Select waves with regularization](regularization.md).
