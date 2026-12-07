@@ -59,7 +59,7 @@ fn resolve_vectors<'py>(
     Ok(vectors)
 }
 
-#[pyo3::pymodule(submodule)]
+#[pyo3::pymodule(name = "_plotting", submodule)]
 pub(crate) mod plotting {
     use pyo3::{inspect::PyStaticExpr, prelude::*, types::PyDict};
 

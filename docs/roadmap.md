@@ -198,6 +198,8 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 12. GlueX Matplotlib style
 
+**Implemented.** Use `plt.style.context("gluex.plotting.gluex")` to apply the style and `gluex.plotting.add_preliminary_logo(ax)` to place the logo explicitly. Both are packaged with the Python wheel and work without CERN ROOT. [Plotting guide](plotting.md#gluex-style-and-preliminary-logo)
+
 **Approved style entry point.** Ship an opt-in `.mplstyle` and use Matplotlib’s native style API, illustrated with `plt.style.context("gluex.plotting.gluex")`. Port the collaboration ROOT style’s 4:3 canvas, margins, lettering, histogram conventions, and Viridis palette. Compare a histogram and a 2D plot with the ROOT reference, including tick precision. Add a per-axis formatter if the comparison reveals a meaningful gap. [GlueX figure style guidelines](https://halldweb.jlab.org/wiki/index.php/Guidance_for_Presentations#Figure_Style_Guidelines), [Matplotlib style API](https://matplotlib.org/stable/api/style_api.html)
 
 **Approved opt-in logo helper.** Provide an explicit method to place the official GlueX Preliminary artwork inside a plot at a legible size. Choose a sensible inset position automatically and allow the caller to adjust it if the logo overlaps data or a legend. Use a transparent background by default and offer a white backing for contrast. Verify access to a suitable official asset for packaging. The sketch uses `gluex.plotting.add_preliminary_logo(ax, white_background=True)` for the white-backed variant. [GlueX guidance on Preliminary figures](https://halldweb.jlab.org/wiki/index.php/Guidance_for_Presentations#Figure_Style_Guidelines)
@@ -354,7 +356,7 @@ visible = likelihood.cross_section(term_name, generated_mc, exposure, fit.values
 parent = ld.CrossSection.combine([(visible, decay * decay)])
 ```
 
-**Make quick diagnostic plots.** Apply the proposed GlueX style within the plot context.
+**Make quick diagnostic plots.** Apply the GlueX style within the plot context.
 
 ```python
 import matplotlib.pyplot as plt

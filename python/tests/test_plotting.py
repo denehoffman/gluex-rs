@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from gluex import Particle
 from gluex.channels import Reaction
-from gluex.plotting import plot_kinfit_quality, plot_mass_combinations
+from gluex.plotting import add_preliminary_logo, plot_kinfit_quality, plot_mass_combinations
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -25,6 +25,49 @@ plt = pytest.importorskip("matplotlib.pyplot")
 def close_figures():
     yield
     plt.close("all")
+
+
+def test_style_is_available_as_a_scoped_matplotlib_style():
+    original_size = tuple(plt.rcParams["figure.figsize"])
+    with plt.style.context(["dark_background", "gluex.plotting.gluex"]):
+        fig, ax = plt.subplots()
+        np.testing.assert_allclose(fig.get_size_inches(), [8, 6])
+        np.testing.assert_allclose(ax.get_position().bounds, [0.15, 0.15, 0.77, 0.8])
+        assert plt.rcParams["image.cmap"] == "viridis"
+        assert ax.xaxis.label.get_color() == "black"
+        assert ax.get_facecolor() == (1.0, 1.0, 1.0, 1.0)
+        assert ax.child_axes == []
+    assert tuple(plt.rcParams["figure.figsize"]) == original_size
+
+
+def test_logo_uses_transparency_and_avoids_an_existing_legend():
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], label="Data")
+    ax.legend(loc="upper right")
+    logo = add_preliminary_logo(ax)
+    fig.canvas.draw()
+
+    assert logo in ax.child_axes
+    assert not logo.get_in_layout()
+    assert logo.get_window_extent().x1 < ax.get_window_extent().x0 + ax.get_window_extent().width / 2
+    artwork = np.asarray(logo.images[0].get_array())
+    assert artwork.shape[-1] == 4
+    assert artwork[..., 3].min() == 0
+    assert artwork[..., 3].max() == 1
+
+
+def test_logo_can_use_a_white_backing_and_an_explicit_corner():
+    fig, ax = plt.subplots()
+    logo = add_preliminary_logo(ax, loc="lower right", width=0.25, white_background=True)
+    fig.canvas.draw()
+    parent = ax.get_window_extent()
+    bounds = logo.get_window_extent()
+
+    assert bounds.x0 > parent.x0 + parent.width / 2
+    assert bounds.y1 < parent.y0 + parent.height / 2
+    assert bounds.width / parent.width == pytest.approx(0.25)
+    artwork = np.asarray(logo.images[0].get_array())
+    np.testing.assert_array_equal(artwork[0, 0], [1, 1, 1])
 
 
 def histograms(ax: Axes):
