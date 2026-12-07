@@ -126,13 +126,13 @@ mod gluex {
             "io",
             "lumi",
             "moments",
-            "plotting",
             "pwa",
             "rcdb",
             "systematics",
         ] {
             modules.set_item(format!("gluex.{name}"), module.getattr(name)?)?;
         }
+        modules.set_item("gluex.gluex._plotting", module.getattr("_plotting")?)?;
         Ok(())
     }
 }

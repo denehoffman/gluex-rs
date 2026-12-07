@@ -1,0 +1,49 @@
+# GlueX presentation style, based on the collaboration's gluex_style.C.
+
+figure.figsize: 8, 6
+figure.dpi: 100
+figure.facecolor: white
+figure.subplot.left: 0.15
+figure.subplot.right: 0.92
+figure.subplot.bottom: 0.15
+figure.subplot.top: 0.95
+axes.facecolor: white
+axes.edgecolor: black
+axes.labelcolor: black
+axes.titlecolor: black
+axes.grid: False
+axes.linewidth: 1
+
+text.color: black
+font.family: sans-serif
+font.sans-serif: Helvetica, Arial, Liberation Sans, DejaVu Sans
+font.size: 20
+mathtext.fontset: dejavusans
+axes.labelsize: 24
+axes.labelpad: 8
+xtick.labelsize: 22
+ytick.labelsize: 22
+xtick.color: black
+ytick.color: black
+xtick.major.pad: 6
+ytick.major.pad: 6
+xtick.direction: in
+ytick.direction: in
+xtick.major.size: 10
+ytick.major.size: 13
+xtick.minor.size: 4.5
+ytick.minor.size: 5
+xtick.minor.visible: True
+ytick.minor.visible: True
+legend.fontsize: medium
+
+lines.linewidth: 1.44
+patch.linewidth: 1.44
+patch.facecolor: 0.8
+patch.edgecolor: black
+patch.force_edgecolor: True
+axes.prop_cycle: cycler('color', ['black', '4477AA', '228833', 'CCBB44', 'AA3377', '66CCEE'])
+image.cmap: viridis
+savefig.facecolor: white
+pdf.fonttype: 42
+ps.fonttype: 42

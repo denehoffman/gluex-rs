@@ -38,3 +38,21 @@ The default pool contains the final-state leaves in reaction order and generates
 For photon production on a stationary proton, the default mass range starts at the sum of the selected mass thresholds. The upper edge is the maximum center-of-mass energy minus the masses of the remaining final-state leaves, including the recoil when it lies outside the combination. For a broad parent with specified daughters, the threshold comes from its daughters. The beam energy comes from the largest finite positive energy in the supplied samples or from an explicit `beam_energy_max=`.
 
 Each panel names its range source. For an inclusive or otherwise unresolved threshold, both samples use a range based on their observed masses. Pass `range=(low, high)` to apply manual limits to every panel. Each panel has a legend with underflow, overflow, and invalid rows for each sample.
+
+## GlueX style and Preliminary logo
+
+Use Matplotlib's style context for any figure, including plots you draw yourself. Add the Preliminary logo explicitly when needed.
+
+```python
+import gluex
+import matplotlib.pyplot as plt
+
+with plt.style.context("gluex.plotting.gluex"):
+    ax = gluex.plotting.plot_kinfit_quality(data, mc=accepted_mc, cut=5.0)
+    gluex.plotting.add_preliminary_logo(ax)
+    ax.figure.savefig("kinfit-quality.pdf")
+```
+
+The style sets an 8 × 6 inch canvas, the collaboration's pad margins, sans-serif lettering, inward ticks, histogram line widths, and the Viridis palette. For a ROOT-style filled step histogram, use `ax.stairs(counts, edges, fill=True, facecolor="0.8", edgecolor="black", linewidth=1.44)`. Matplotlib still chooses tick positions and per-axis precision from the plotted range. [GlueX figure style guidelines](https://halldweb.jlab.org/wiki/index.php/Guidance_for_Presentations#Figure_Style_Guidelines)
+
+The logo uses the artwork from slide 28 of Sean Dobbs's *Recent Results and Perspectives from the GlueX Experiment*. It keeps its transparent background by default. Pass `white_background=True` for contrast or `loc="lower left"` to move it away from data. The default tries the upper-right corner first and checks for an existing legend. `width=` sets its size as a fraction of the axes width. The helper returns the logo's inset axes, so you can remove it with `logo.remove()`. [GlueX presentation and artwork](https://indico.jlab.org/event/600/contributions/11167/attachments/8639/12441/FDSA22.pdf#page=28)
