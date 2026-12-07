@@ -21,6 +21,7 @@ mod rcdb;
 mod root_tree;
 mod runs;
 mod session;
+mod systematics;
 mod thrown_tree;
 mod tuple;
 mod workflows;
@@ -69,6 +70,8 @@ mod gluex {
     use super::pwa::pwa;
     #[pymodule_export]
     use super::rcdb::rcdb;
+    #[pymodule_export]
+    use super::systematics::systematics;
 
     #[pymodule_export]
     use super::session::{
@@ -122,6 +125,7 @@ mod gluex {
             "moments",
             "pwa",
             "rcdb",
+            "systematics",
         ] {
             modules.set_item(format!("gluex.{name}"), module.getattr(name)?)?;
         }
