@@ -24,7 +24,9 @@ def snapshot_path(tmp_path):
                 (1, 'S012.1', 'S012', 'K short to charged pions', 1, 'BFX', '', 2000, 1),
                 (2, 'S012R1', 'S012', 'Charged pion fraction', NULL, 'BR', '', 2000, 2),
                 (3, 'S012.2', 'S012', 'Limit example', 2, 'BFX', '', 2000, 3),
-                (4, 'S012.3', 'S012', 'Ambiguous example', 3, 'BFX', '', 2000, 4);
+                (4, 'S012.3', 'S012', 'Ambiguous example', 3, 'BFX', '', 2000, 4),
+                (5, 'S010F+E', 'S010', 'Signed summary identifier', NULL, 'BR', '', 2000, 5),
+                (6, 'B043D-+', 'B043', 'Signed Listings identifier', NULL, 'BR', '', 2000, 6);
             CREATE TABLE pdgparticle(
                 pdgid TEXT, name TEXT, cc_type TEXT, mcid INTEGER, charge INTEGER,
                 quantum_i TEXT, quantum_g TEXT, quantum_j TEXT, quantum_p TEXT, quantum_c TEXT
@@ -46,7 +48,8 @@ def snapshot_path(tmp_path):
                 (2,'S012R1','2025','FC',0,NULL,NULL,NULL,0.692,NULL,0.0005,0.0004,NULL,'','69.2',-2,1,1),
                 (3,'S012.2','2025','L',1,0.9,'U',NULL,0.002,NULL,NULL,NULL,NULL,'','0.2',-2,1,1),
                 (4,'S012.3','2025','FC',1,NULL,NULL,NULL,0.001,NULL,NULL,NULL,NULL,'','0.1',-2,1,1),
-                (4,'S012.3','2025','FC',1,NULL,NULL,NULL,0.003,NULL,NULL,NULL,NULL,'','0.3',-2,1,2);
+                (4,'S012.3','2025','FC',1,NULL,NULL,NULL,0.003,NULL,NULL,NULL,NULL,'','0.3',-2,1,2),
+                (5,'S010F+E','2025','FC',1,NULL,NULL,NULL,0.133,NULL,NULL,NULL,NULL,'','13.3',-2,1,1);
 
             CREATE TABLE pdgreference(
                 id INTEGER PRIMARY KEY, document_id TEXT, publication_name TEXT,
@@ -58,7 +61,9 @@ def snapshot_path(tmp_path):
                 id INTEGER PRIMARY KEY, pdgid TEXT, pdgreference_id INTEGER,
                 comment TEXT, confidence_level REAL, sort INTEGER
             );
-            INSERT INTO pdgmeasurement VALUES (20, 'S012R1', 10, 'first sample', NULL, 1);
+            INSERT INTO pdgmeasurement VALUES
+                (20, 'S012R1', 10, 'first sample', NULL, 1),
+                (21, 'B043D-+', 10, NULL, NULL, 1);
             CREATE TABLE pdgmeasurement_values(
                 id INTEGER PRIMARY KEY, pdgmeasurement_id INTEGER, column_name TEXT, value_text TEXT,
                 unit_text TEXT, display_value_text TEXT, display_power_of_ten INTEGER,
@@ -68,7 +73,8 @@ def snapshot_path(tmp_path):
             );
             INSERT INTO pdgmeasurement_values VALUES
                 (30,20,'FIRST','0.67','','67',-2,1,NULL,0,1,0.67,0.01,0.01,NULL,NULL,NULL,NULL,1),
-                (31,20,'SECOND','0.68','','68',-2,1,NULL,0,1,0.68,0.02,0.02,NULL,NULL,NULL,NULL,1);
+                (31,20,'SECOND','0.68','','68',-2,1,NULL,0,1,0.68,0.02,0.02,NULL,NULL,NULL,NULL,1),
+                (32,21,NULL,'0.23','','23',-2,1,NULL,0,1,0.23,0.01,0.01,NULL,NULL,NULL,NULL,1);
         """)
     return path
 
@@ -95,6 +101,19 @@ def test_pdg_quantity_uses_requested_edition_and_summary(snapshot_path):
         source.quantity("S012.1/2027")
     with pytest.raises(ValueError, match="several values"):
         source.quantity("S012.3/2025")
+
+
+def test_pdg_identifiers_can_contain_charge_signs(snapshot_path):
+    source = gluex.pdg.open(snapshot_path)
+    quantity = source.quantity("s010f+e/2025")
+    assert quantity.pdgid == "S010F+E/2025"
+    assert quantity.value == 0.133
+    (measurement,) = source.measurements("b043d-+/2025")
+    assert measurement.pdgid == "B043D-+/2025"
+    assert measurement.value == 0.23
+    assert gluex.pdg.PdgMeasurement.from_json(measurement.to_json(), source=source).value_id == 32
+    with pytest.raises(ValueError, match="PDGID/YYYY"):
+        source.quantity("S010F+E/25")
 
 
 def test_pdg_measurement_pin_uses_both_row_ids_and_snapshot(snapshot_path, tmp_path):
