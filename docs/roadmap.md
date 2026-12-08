@@ -246,6 +246,8 @@ Keep as a backlog candidate. Given a `RunSet` and named calibration paths, a rep
 
 **Implemented HDDM execution.** `RunPlan.run()` uses each run's stored beam-energy proposal and writes one HDDM file per positive allocation through the standalone generator. It returns file paths and reports keyed by run number. [Generation guide](generation.md#generate-hddm-files-from-a-plan)
 
+**Implemented toy closure.** The example reads back generated HDDM files, applies an energy-dependent acceptance, and checks the extracted cross section against the injected value using a four-standard-deviation tolerance. [Closure example](generation.md#check-the-extraction-with-a-toy-acceptance)
+
 **Approved run plan.** Build an inspectable plan from calibrated per-run tagged flux in the requested photon-energy window. Record each run’s event count, beam-energy spectrum, reproducible seed, and flux provenance. Use the existing single-run generator to write one HDDM file per run. [Generation](generation.md), [luminosity workflow](luminosity.md)
 
 **Approved event allocation.** By default, apportion the requested total in proportion to the integrated tagged flux in the selected window, with deterministic rounding that preserves the total. Allow explicit per-run counts. Each run uses its own beam-energy spectrum in both cases.
