@@ -56,4 +56,16 @@ Pass a dictionary with a count for every run used by the query to choose the all
 plan = gluex.generation.RunPlan(flux, events={50685: 60_000, 50697: 40_000}, seed=42)
 ```
 
-If you already have calibrated tagged-flux histograms, pass a `dict[int, gluex.Histogram]` in place of the query. All histograms must cover the same photon-energy window. A query-backed plan retains its calibration `provenance` and run `report`. Each run entry shows `flux_source_run` so you can identify any explicit fallback. Building a plan only prepares the inputs for generation.
+If you already have calibrated tagged-flux histograms, pass a `dict[int, gluex.Histogram]` in place of the query. All histograms must cover the same photon-energy window. A query-backed plan retains its calibration `provenance` and run `report`. Each run entry shows `flux_source_run` so you can identify any explicit fallback.
+
+## Generate HDDM files from a plan
+
+Pass the same `GenerationConfig` you would use for a single run. Each file uses the plan's run number, event count, and seed. The plan's beam spectrum sets the energy support and proposal density. laddu corrects for that density during unweighting, so the accepted events follow the configured model and phase space over the supported energies. [Single-file generation](#generate-events)
+
+```python
+outputs = plan.run(config, output_dir="mc")
+for run_number, output in outputs.items():
+    print(run_number, output.path, output.report["produced"])
+```
+
+The output directory is created if needed. Each positive allocation produces one `run_<number>.hddm` file. Destinations are checked before generation starts. Pass `force=True` to replace existing files. Each file is published atomically. If a run fails, previously completed files remain available and an existing destination for the failed run is preserved.

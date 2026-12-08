@@ -1,7 +1,13 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
+use laddu::prelude::{GenerationReport, ScalarSource};
 use thiserror::Error;
 
+use super::{GenerationRunOptions, check_output_path, config::GenerationConfig, generate};
 use crate::{
     Histogram, LuminosityProvenance, LuminosityQuery, LuminosityReport, RunNumber, WorkflowError,
     workflows::GenerationFlux,
@@ -16,7 +22,7 @@ pub enum RunAllocation {
     Explicit(BTreeMap<RunNumber, usize>),
 }
 
-/// Failure to prepare a run-aware generation plan.
+/// Failure to prepare or execute a run-aware generation plan.
 #[derive(Debug, Error)]
 pub enum RunPlanError {
     /// The flux query failed before allocation.
@@ -52,6 +58,26 @@ pub enum RunPlanError {
     /// The event counts cannot be represented by the allocator.
     #[error("the requested event counts are too large to allocate precisely")]
     EventCountOverflow,
+    /// A destination directory or file could not be prepared.
+    #[error("cannot prepare HDDM output {path}: {source}")]
+    Output {
+        /// Destination path.
+        path: PathBuf,
+        /// Underlying filesystem error.
+        #[source]
+        source: io::Error,
+    },
+    /// Standalone generation failed for a run.
+    #[error("generation failed for run {run} at {path}: {source}")]
+    Generation {
+        /// Run being generated.
+        run: RunNumber,
+        /// Destination HDDM path.
+        path: PathBuf,
+        /// Underlying generation error.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 /// Beam spectrum and allocation for one run.
@@ -80,6 +106,28 @@ pub struct RunPlan {
     energy_range: (f64, f64),
     provenance: Option<LuminosityProvenance>,
     report: Option<LuminosityReport>,
+}
+
+/// Execution settings shared by the runs in a generation plan.
+#[derive(Debug, Clone, Default)]
+pub struct RunPlanOptions {
+    /// First HDDM event number in each file.
+    pub first_event_number: i32,
+    /// Optional generation memory cap per run in bytes.
+    pub memory: Option<u64>,
+    /// Optional production proposal limit per run.
+    pub max_proposals: Option<usize>,
+    /// Whether existing output files may be replaced.
+    pub force: bool,
+}
+
+/// Published HDDM output and generation diagnostics for one run.
+#[derive(Debug, Clone)]
+pub struct GeneratedRun {
+    /// Path to the completed HDDM file.
+    pub path: PathBuf,
+    /// Report from the standalone generator.
+    pub report: GenerationReport,
 }
 
 impl RunPlan {
@@ -212,6 +260,63 @@ impl RunPlan {
     pub const fn report(&self) -> Option<&LuminosityReport> {
         self.report.as_ref()
     }
+
+    /// Generate one `run_<number>.hddm` file for each positive allocation.
+    /// Each run uses its planned spectrum as the beam-energy proposal and its own seed.
+    ///
+    /// # Errors
+    /// Rejects conflicting destinations before generation. A failure during generation
+    /// leaves completed files available and preserves the failing destination.
+    pub fn run(
+        &self,
+        config: &GenerationConfig,
+        output_dir: impl AsRef<Path>,
+        options: &RunPlanOptions,
+    ) -> Result<BTreeMap<RunNumber, GeneratedRun>, RunPlanError> {
+        let output_dir = output_dir.as_ref();
+        let mut destinations = Vec::new();
+        for run in self.runs.iter().filter(|run| run.events > 0) {
+            let path = output_dir.join(format!("run_{}.hddm", run.run_number));
+            check_output_path(&path, options.force).map_err(|source| RunPlanError::Output {
+                path: path.clone(),
+                source,
+            })?;
+            destinations.push((run, path));
+        }
+        fs::create_dir_all(output_dir).map_err(|source| RunPlanError::Output {
+            path: output_dir.to_owned(),
+            source,
+        })?;
+
+        let mut config = config.clone();
+        let mut outputs = BTreeMap::new();
+        for (run, path) in destinations {
+            config.beam.energy = ScalarSource::histogram(run.beam_spectrum.clone());
+            let report = generate(
+                &config,
+                &path,
+                &GenerationRunOptions {
+                    events: run.events,
+                    run_number: run.run_number,
+                    seed: run.seed,
+                    first_event_number: options.first_event_number,
+                    memory: options.memory,
+                    max_proposals: options.max_proposals,
+                    max_weight: None,
+                    pilot_proposals: None,
+                    safety_scale: None,
+                    force: options.force,
+                },
+            )
+            .map_err(|source| RunPlanError::Generation {
+                run: run.run_number,
+                path: path.clone(),
+                source,
+            })?;
+            outputs.insert(run.run_number, GeneratedRun { path, report });
+        }
+        Ok(outputs)
+    }
 }
 
 #[allow(
@@ -282,5 +387,83 @@ fn allocate_explicitly(
         Err(RunPlanError::NoEvents)
     } else {
         Ok(total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generation::hddm_s::{Hddm, open};
+
+    #[test]
+    fn run_plan_writes_run_numbers_counts_seeds_and_beam_support() {
+        let config = GenerationConfig::from_json(include_str!(
+            "../../examples/generation/piplus-neutron.json"
+        ))
+        .unwrap();
+        let plan = RunPlan::new(
+            BTreeMap::from([
+                (
+                    50_685,
+                    Histogram::new(vec![1.0, 0.0], vec![8.2, 8.5, 8.8]).unwrap(),
+                ),
+                (50_687, Histogram::new(vec![0.0], vec![8.2, 8.8]).unwrap()),
+                (
+                    50_697,
+                    Histogram::new(vec![0.0, 4.0], vec![8.2, 8.5, 8.8]).unwrap(),
+                ),
+            ]),
+            RunAllocation::Explicit(BTreeMap::from([(50_685, 3), (50_687, 0), (50_697, 5)])),
+            42,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let options = RunPlanOptions {
+            first_event_number: 1,
+            max_proposals: Some(10_000),
+            ..RunPlanOptions::default()
+        };
+        let outputs = plan
+            .run(&config, dir.path().join("first"), &options)
+            .unwrap();
+        let repeated = plan
+            .run(&config, dir.path().join("repeated"), &options)
+            .unwrap();
+        assert_eq!(
+            outputs.keys().copied().collect::<Vec<_>>(),
+            [50_685, 50_697]
+        );
+        assert_eq!(fs::read_dir(dir.path().join("first")).unwrap().count(), 2);
+
+        for (run, count, allowed_energies) in [(50_685, 3, 8.2..8.5), (50_697, 5, 8.5..8.8)] {
+            let output = &outputs[&run];
+            assert_eq!(
+                output.path.file_name().unwrap(),
+                format!("run_{run}.hddm").as_str()
+            );
+            assert_eq!(output.report.produced, count);
+            assert_eq!(
+                output.report.seed,
+                plan.runs()
+                    .iter()
+                    .find(|entry| entry.run_number == run)
+                    .unwrap()
+                    .seed
+            );
+            assert_eq!(
+                fs::read(&output.path).unwrap(),
+                fs::read(&repeated[&run].path).unwrap()
+            );
+            let mut reader = open(&output.path).unwrap();
+            for index in 1..=count {
+                let record = reader.read_record::<Hddm>().unwrap().unwrap();
+                let event = &record.physics_event[0];
+                assert_eq!(RunNumber::from(event.run_no), run);
+                assert_eq!(usize::try_from(event.event_no).unwrap(), index);
+                let beam = event.reaction[0].beam.as_ref().unwrap();
+                assert!(allowed_energies.contains(&beam.momentum.e));
+            }
+            assert!(reader.read_record::<Hddm>().unwrap().is_none());
+        }
     }
 }

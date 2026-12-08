@@ -37,7 +37,9 @@ pub mod config;
 pub(crate) mod hddm_s;
 mod run_plan;
 pub mod species;
-pub use run_plan::{RunAllocation, RunPlan, RunPlanEntry, RunPlanError};
+pub use run_plan::{
+    GeneratedRun, RunAllocation, RunPlan, RunPlanEntry, RunPlanError, RunPlanOptions,
+};
 
 /// Runtime options for standalone Monte Carlo generation.
 #[derive(Clone, Debug)]
@@ -79,16 +81,7 @@ pub fn generate(
     options: &GenerationRunOptions,
 ) -> Result<GenerationReport, Box<dyn std::error::Error + Send + Sync>> {
     let output = output.as_ref();
-    if output.exists() && !options.force {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            format!(
-                "{} already exists; enable replacement to overwrite it",
-                output.display()
-            ),
-        )
-        .into());
-    }
+    check_output_path(output, options.force)?;
     let channel = config.to_channel()?;
     config::validate_hddm_species(&channel)?;
     config.validate_execution()?;
@@ -134,6 +127,26 @@ pub fn generate(
         .tempfile_in(parent)?;
     let mut sink = HddmSink::with_staging(output, hddm_config, temporary, options.force);
     Ok(generator.generate_unweighted_to(generation, evaluator.as_ref(), &mut sink)?)
+}
+
+fn check_output_path(path: &Path, force: bool) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    match std::fs::symlink_metadata(path) {
+        Ok(_) if !force => Err(Error::new(
+            ErrorKind::AlreadyExists,
+            format!(
+                "{} already exists; enable replacement to overwrite it",
+                path.display()
+            ),
+        )),
+        Ok(entry) if entry.is_dir() => Err(Error::new(
+            ErrorKind::IsADirectory,
+            format!("{} is a directory", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// A result type for `GlueX` Monte Carlo generators.

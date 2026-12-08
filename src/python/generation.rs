@@ -3,13 +3,13 @@ pub(crate) mod generation {
     use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
     #[pymodule_export]
-    use crate::python::run_plan::{PyRunPlan, PyRunPlanEntry};
+    use crate::python::run_plan::{PyGeneratedRun, PyRunPlan, PyRunPlanEntry};
 
     use crate::generation::{
         GenerationRunOptions, GlueXHddmConfig, config::GenerationConfig, generate,
         species::gluex_particle_from_external_ids,
     };
-    use laddu::prelude::{Channel, CompiledModel, RealVec3, ScalarSource};
+    use laddu::prelude::{Channel, CompiledModel, GenerationReport, RealVec3, ScalarSource};
     use pyo3::{
         exceptions::{PyRuntimeError, PyValueError},
         prelude::*,
@@ -17,8 +17,20 @@ pub(crate) mod generation {
     };
     use serde::Serialize;
 
-    fn generation_error(error: impl std::fmt::Display) -> PyErr {
+    pub(crate) fn generation_error(error: impl std::fmt::Display) -> PyErr {
         PyRuntimeError::new_err(error.to_string())
+    }
+
+    pub(crate) fn generation_report(
+        py: Python<'_>,
+        report: &GenerationReport,
+    ) -> PyResult<Py<PyDict>> {
+        let json = serde_json::to_string(report).map_err(generation_error)?;
+        Ok(py
+            .import("json")?
+            .call_method1("loads", (json,))?
+            .cast_into::<PyDict>()?
+            .unbind())
     }
 
     fn channel_from_python(channel: &Bound<'_, PyAny>) -> PyResult<Channel> {
@@ -105,7 +117,7 @@ pub(crate) mod generation {
         skip_from_py_object
     )]
     #[derive(Clone)]
-    pub struct PyGenerationConfig(GenerationConfig);
+    pub struct PyGenerationConfig(pub(crate) GenerationConfig);
 
     #[pymethods]
     impl PyGenerationConfig {
@@ -205,7 +217,7 @@ pub(crate) mod generation {
             pilot_proposals: Option<usize>,
             safety_scale: Option<f64>,
             force: bool,
-        ) -> PyResult<Py<PyAny>> {
+        ) -> PyResult<Py<PyDict>> {
             let config = self.0.clone();
             let report = py.detach(move || {
                 generate(
@@ -226,8 +238,7 @@ pub(crate) mod generation {
                 )
                 .map_err(generation_error)
             })?;
-            let json = serde_json::to_string(&report).map_err(generation_error)?;
-            Ok(py.import("json")?.call_method1("loads", (json,))?.unbind())
+            generation_report(py, &report)
         }
 
         /// Optional manually supplied maximum event weight.

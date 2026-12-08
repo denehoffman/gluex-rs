@@ -198,6 +198,44 @@ def test_python_generation_config_includes_model_parameters_and_scalars(
     assert isinstance(manifest['model'], dict)
 
 
+def test_run_plan_writes_hddm_and_preflights_collisions(tmp_path: Path) -> None:
+    config = generation.GenerationConfig(
+        _generation_channel(),
+        model=laddu.Model(laddu.scalar('intensity') + 1.0),
+        scalars={'intensity': laddu.ScalarSource.uniform(0.0, 1.0)},
+        pilot_proposals=100,
+    )
+    original = config.to_json()
+    plan = generation.RunPlan(
+        {50685: Histogram([1.0, 2.0], [8.2, 8.4, 8.8]), 50697: Histogram([1.0], [8.2, 8.8])},
+        events={50685: 3, 50697: 5},
+        seed=42,
+    )
+    existing = tmp_path / 'run_50697.hddm'
+    existing.write_bytes(b'previous output')
+    with pytest.raises(RuntimeError, match=r'run_50697\.hddm already exists'):
+        plan.run(config, output_dir=tmp_path)
+    assert list(tmp_path.iterdir()) == [existing]
+    assert existing.read_bytes() == b'previous output'
+
+    outputs = plan.run(config, output_dir=tmp_path, force=True, max_proposals=10_000)
+    assert list(outputs) == [50685, 50697]
+    assert config.to_json() == original
+    for entry in plan.runs:
+        output = outputs[entry.run_number]
+        assert output.path == tmp_path / f'run_{entry.run_number}.hddm'
+        assert output.path.read_bytes().startswith(b'<HDDM')
+        assert output.report['produced'] == entry.events
+        assert output.report['seed'] == entry.seed
+        assert output.report['pilot_proposals'] == 100
+
+    saved = {run: output.path.read_bytes() for run, output in outputs.items()}
+    with pytest.raises(RuntimeError, match='generation failed for run 50685'):
+        plan.run(config, output_dir=tmp_path, force=True, max_proposals=1)
+    assert {run: output.path.read_bytes() for run, output in outputs.items()} == saved
+    assert sorted(tmp_path.iterdir()) == sorted(output.path for output in outputs.values())
+
+
 def test_cli_executes_python_authored_model_config(tmp_path: Path) -> None:
     model = laddu.Model(laddu.scalar('intensity') + 1.0)
     config = generation.GenerationConfig(
