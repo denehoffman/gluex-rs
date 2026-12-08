@@ -1,16 +1,17 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 use super::{
     core::{PyHistogram, histogram_to_py},
     execution::PythonExecution,
+    generation::generation::{PyGenerationConfig, generation_error, generation_report},
     tuple::TypedTuple,
     workflows::{PyLuminosityProvenance, PyLuminosityQuery, PyLuminosityReport},
 };
 use crate::{
     LuminosityQuery, RunNumber,
-    generation::{RunAllocation, RunPlan, RunPlanEntry},
+    generation::{GeneratedRun, RunAllocation, RunPlan, RunPlanEntry, RunPlanOptions},
 };
 
 #[derive(FromPyObject)]
@@ -77,6 +78,39 @@ impl PyRunPlan {
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
+    /// Write one HDDM file for each run with a positive event count.
+    #[pyo3(signature = (config, *, output_dir, first_event_number=0, memory=None, max_proposals=None, force=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        py: Python<'_>,
+        config: &PyGenerationConfig,
+        output_dir: PathBuf,
+        first_event_number: i32,
+        memory: Option<u64>,
+        max_proposals: Option<usize>,
+        force: bool,
+    ) -> PyResult<BTreeMap<RunNumber, PyGeneratedRun>> {
+        py.detach(|| {
+            self.0.run(
+                &config.0,
+                output_dir,
+                &RunPlanOptions {
+                    first_event_number,
+                    memory,
+                    max_proposals,
+                    force,
+                },
+            )
+        })
+        .map(|runs| {
+            runs.into_iter()
+                .map(|(run, output)| (run, PyGeneratedRun(output)))
+                .collect()
+        })
+        .map_err(generation_error)
+    }
+
     #[getter]
     fn runs(&self) -> TypedTuple<PyRunPlanEntry> {
         TypedTuple(self.0.runs().iter().cloned().map(PyRunPlanEntry).collect())
@@ -114,6 +148,28 @@ impl PyRunPlan {
             self.0.events(),
             self.0.seed()
         )
+    }
+}
+
+/// Published HDDM file and generation diagnostics for one run.
+#[pyclass(
+    name = "GeneratedRun",
+    module = "gluex.generation",
+    frozen,
+    skip_from_py_object
+)]
+pub(crate) struct PyGeneratedRun(GeneratedRun);
+
+#[pymethods]
+impl PyGeneratedRun {
+    #[getter]
+    fn path(&self) -> PathBuf {
+        self.0.path.clone()
+    }
+
+    #[getter]
+    fn report(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        generation_report(py, &self.0.report)
     }
 }
 
