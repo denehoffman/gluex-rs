@@ -185,7 +185,7 @@ impl PyLuminosityResult {
 }
 
 #[pyclass(name = "LuminosityReport", module = "gluex", frozen)]
-pub struct PyLuminosityReport(crate::LuminosityReport);
+pub struct PyLuminosityReport(pub(crate) crate::LuminosityReport);
 
 #[pymethods]
 impl PyLuminosityReport {
@@ -212,7 +212,7 @@ impl PyLuminosityReport {
 }
 
 #[pyclass(name = "LuminosityProvenance", module = "gluex", frozen)]
-pub struct PyLuminosityProvenance(crate::LuminosityProvenance);
+pub struct PyLuminosityProvenance(pub(crate) crate::LuminosityProvenance);
 
 #[pymethods]
 impl PyLuminosityProvenance {

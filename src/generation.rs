@@ -35,7 +35,9 @@ use crate::generation::hddm_s::{
 /// Strict standalone-generation configuration and validation.
 pub mod config;
 pub(crate) mod hddm_s;
+mod run_plan;
 pub mod species;
+pub use run_plan::{RunAllocation, RunPlan, RunPlanEntry, RunPlanError};
 
 /// Runtime options for standalone Monte Carlo generation.
 #[derive(Clone, Debug)]

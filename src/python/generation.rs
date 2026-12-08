@@ -2,6 +2,9 @@
 pub(crate) mod generation {
     use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+    #[pymodule_export]
+    use crate::python::run_plan::{PyRunPlan, PyRunPlanEntry};
+
     use crate::generation::{
         GenerationRunOptions, GlueXHddmConfig, config::GenerationConfig, generate,
         species::gluex_particle_from_external_ids,

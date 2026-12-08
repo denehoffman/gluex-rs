@@ -85,6 +85,29 @@ def test_laddu_luminosity_integrates_whole_bins_with_shared_density() -> None:
         result.to_laddu(energy_range=(8.0, 8.5))
 
 
+def test_run_plan_uses_calibrated_per_run_spectra() -> None:
+    gx = gluex.open()
+    reconstruction = RunPeriod('f18').rest(2)
+    edges = [8.0, 8.5, 8.94, 9.0]
+    runs = gx.runs.select([50685, 50697]).collect()
+    query = gx.luminosity(runs, reconstruction=reconstruction, edges=edges)
+    plan = gluex.generation.RunPlan(query, events=100, seed=42)
+
+    assert [entry.run_number for entry in plan.runs] == [50685, 50697]
+    assert sum(entry.events for entry in plan.runs) == 100
+    assert plan.provenance is not None
+    assert plan.report is not None
+    assert plan.provenance.resolved_reconstruction['F18'][0] == 'default'
+    assert plan.report.used_runs == (50685, 50697)
+    for entry in plan.runs:
+        single_run = gx.runs.select(entry.run_number).collect()
+        result = gx.luminosity(single_run, reconstruction=reconstruction, edges=edges).compute()
+        spectrum = result.histograms.tagged_flux
+        assert entry.flux_source_run == entry.run_number
+        assert entry.beam_spectrum.counts == pytest.approx(spectrum.counts)
+        assert entry.integrated_flux == pytest.approx(sum(spectrum.counts))
+
+
 def test_concise_workflow_navigation_matches_explicit_path() -> None:
     gx = gluex.open()
     runs = gx.runs.select(50685).collect()
@@ -175,17 +198,21 @@ def test_explicit_fallback_substitutes_and_reports_selected_run(
         {RunPeriod.RP2018_08: RESTVersionSelection.version(RunPeriod.RP2018_08, 2)}
     )
 
-    result = (
-        gx.workflows.luminosity(runs, reconstruction=reconstruction, edges=[8.0, 8.5, 9.0])
-        .fallback_to(run=50685)
-        .compute()
-    )
+    query = gx.workflows.luminosity(runs, reconstruction=reconstruction, edges=[8.0, 8.5, 9.0]).fallback_to(run=50685)
+    result = query.compute()
 
     assert result.report.selected_runs == (50680,)
     assert result.report.used_runs == (50680,)
     assert result.report.substitutions == ((50680, 50685),)
     assert result.histograms.tagged_flux.counts[1] == pytest.approx(TAGGED_FLUX)
     assert result.provenance.missing_policy == 'fallback'
+
+    plan = gluex.generation.RunPlan(query, events={50680: 8})
+    (entry,) = plan.runs
+    assert (entry.run_number, entry.flux_source_run, entry.events) == (50680, 50685, 8)
+    assert entry.beam_spectrum.counts == pytest.approx(result.histograms.tagged_flux.counts)
+    assert plan.report is not None
+    assert plan.report.substitutions == ((50680, 50685),)
 
 
 def test_missing_policies_never_hide_incompatible_calibration_schemas(
