@@ -23,6 +23,7 @@ If you already know RCDB and CCDB, the central idea is straightforward: open bot
 - [Plot kinematic-fit quality and invariant masses](docs/plotting.md)
 - [Subtract RF accidentals and report cut flow](docs/selection.md)
 - [Look up pinned PDG quantities and measurements](docs/pdg.md)
+- [Normalize a cross section from a laddu fit](docs/cross-sections.md)
 
 ## Ten-line Python example
 

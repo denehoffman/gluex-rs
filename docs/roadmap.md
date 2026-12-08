@@ -232,6 +232,8 @@ Keep as a backlog candidate. Given a `RunSet` and named calibration paths, a rep
 
 ### 16. Cross-section assembly with covariance
 
+**Implemented adapters and worked example.** The PDG and luminosity adapters feed the native laddu cross-section API. A toy example checks the mass-bin normalization and shared branching uncertainty against a hand calculation. [Cross-section guide](cross-sections.md)
+
 **Approved first deliverable.** Add thin adapters from the GlueX luminosity result to `laddu.Luminosity` and from pinned, numerical PDG values to `laddu.Estimate`. Integrate luminosity over an explicit photon-energy window aligned to the computed bins and preserve its units and provenance. Use laddu’s native absolute-rate `CrossSection`, projection, and combination APIs for the calculation. Validate the adapters in a worked example against one known `K_S K_S` bin, including the bin-width and unit conventions. [Luminosity workflow](luminosity.md), [laddu cross sections](https://github.com/denehoffman/laddu/blob/main/docs/tutorials/cross-sections.md)
 
 **Approved covariance scope.** Propagate shared factors when their provenance identifies the same measurement, including a single `B` squared for two identical `K_S` decays. Bins corrected with that same `B` share its normalization uncertainty. The luminosity adapter propagates shared uncertainties across bins within one query. Correlations between separate luminosity results are explicit and caller-supplied in the first version.

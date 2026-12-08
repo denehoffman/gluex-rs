@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use laddu::prelude::{Channel, CompiledModel, Expr, L, M, Parity, Vec4};
+use laddu::prelude::{Channel, CompiledModel, Estimate, Expr, L, M, Parity, Vec4};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     inspect::{PyStaticExpr, PyStaticOperator},
@@ -24,6 +24,7 @@ macro_rules! laddu_type {
 
 laddu_type!(Channel, "Channel");
 laddu_type!(CompiledModel, "Model");
+laddu_type!(Estimate, "Estimate");
 laddu_type!(Expr, "Expr");
 laddu_type!(L, "L");
 laddu_type!(M, "M");
@@ -48,6 +49,12 @@ impl<'a, 'py, T: LadduType + DeserializeOwned> FromPyObject<'a, 'py> for LadduIn
 
 pub(crate) struct LadduOutput<T>(Py<PyAny>, PhantomData<T>);
 
+impl<T> LadduOutput<T> {
+    pub(super) fn new(value: Bound<'_, PyAny>) -> Self {
+        Self(value.unbind(), PhantomData)
+    }
+}
+
 impl<'py, T: LadduType> IntoPyObject<'py> for LadduOutput<T> {
     type Target = PyAny;
     type Output = Bound<'py, PyAny>;
@@ -68,7 +75,7 @@ pub(super) fn from_json<T: LadduType>(
         .import("laddu")?
         .getattr(T::NAME)?
         .call_method1("from_json", (json,))?;
-    Ok(LadduOutput(value.unbind(), PhantomData))
+    Ok(LadduOutput::new(value))
 }
 
 pub(super) fn value_error(error: impl std::fmt::Display) -> PyErr {
