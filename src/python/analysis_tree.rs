@@ -25,6 +25,7 @@ const CHI2: &str = "ChiSq_KinFit";
 const NDF: &str = "NDF_KinFit";
 const RF: &str = "RFTime_Measured";
 const BEAM_X4: &str = "Beam__X4_Measured";
+const BEAM_P4: &str = "Beam__P4_Measured";
 const IDS: [(&str, &str); 5] = [
     ("run_number", "uint32"),
     ("event_number", "uint64"),
@@ -110,16 +111,18 @@ pub(crate) enum AnalysisTreeStandardField {
     BeamTime,
     BeamPosition,
     TargetCenterZ,
+    BeamEnergy,
 }
 
 impl AnalysisTreeStandardField {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::FitChi2,
         Self::FitNdf,
         Self::RfTime,
         Self::BeamTime,
         Self::BeamPosition,
         Self::TargetCenterZ,
+        Self::BeamEnergy,
     ];
 
     fn branch(self) -> Option<&'static str> {
@@ -129,6 +132,7 @@ impl AnalysisTreeStandardField {
             Self::RfTime => Some(RF),
             Self::BeamTime | Self::BeamPosition => Some(BEAM_X4),
             Self::TargetCenterZ => None,
+            Self::BeamEnergy => Some(BEAM_P4),
         }
     }
 
@@ -140,6 +144,7 @@ impl AnalysisTreeStandardField {
             Self::BeamTime => &["beam_time_measured"],
             Self::BeamPosition => &["beam_x_measured", "beam_y_measured", "beam_z_measured"],
             Self::TargetCenterZ => &["target_center_z"],
+            Self::BeamEnergy => &["beam_energy_measured"],
         }
     }
 }
@@ -345,7 +350,7 @@ fn inspect_particle(branches: &BTreeSet<String>, name: String) -> AnalysisTreePa
         })
         .or_else(|| {
             if name == "ComboBeam" {
-                indexed(branches, "Beam__P4_Measured", BEAM_INDEX)
+                indexed(branches, BEAM_P4, BEAM_INDEX)
             } else {
                 None
             }
@@ -819,7 +824,7 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
     let mut beam_x4 = None;
     for field in &plan.fields {
         use AnalysisTreeStandardField::{
-            BeamPosition, BeamTime, FitChi2, FitNdf, RfTime, TargetCenterZ,
+            BeamEnergy, BeamPosition, BeamTime, FitChi2, FitNdf, RfTime, TargetCenterZ,
         };
         match field {
             FitChi2 | RfTime => {
@@ -854,6 +859,20 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
                     } else {
                         row.scalars.extend_from_slice(&vector[1..]);
                     }
+                }
+            }
+            BeamEnergy => {
+                let branch = entry.value(BEAM_P4)?;
+                let limit = branch.len()?;
+                for row in &mut rows {
+                    if row.beam as usize >= limit {
+                        return Err(invalid(format!(
+                            "{BEAM_P4}: combination {} has a beam index {} outside {limit} objects",
+                            row.combo, row.beam
+                        )));
+                    }
+                    row.scalars
+                        .push(lorentz_vector(&branch.get_item(row.beam as usize)?)?[0]);
                 }
             }
             TargetCenterZ => {

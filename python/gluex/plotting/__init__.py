@@ -7,12 +7,13 @@ from math import isfinite
 from typing import TYPE_CHECKING, Literal
 
 from ..gluex._plotting import plot_kinfit_quality, plot_mass_combinations
+from ._cut_flow import plot_cut_flow
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.transforms import Bbox
 
-__all__ = ["add_preliminary_logo", "plot_kinfit_quality", "plot_mass_combinations"]
+__all__ = ["add_preliminary_logo", "plot_cut_flow", "plot_kinfit_quality", "plot_mass_combinations"]
 
 _LogoLocation = Literal["best", "upper right", "upper left", "lower right", "lower left"]
 _LOGO_MARGIN = 0.035

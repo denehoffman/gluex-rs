@@ -206,7 +206,9 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 13. Cut flow, weight accounting, and accidental subtraction
 
-**Approved cut-flow API.** `gluex.diagnostics.cut_flow()` takes an ordered sequence of `(label, dataset)` stages after the caller applies their cuts and weights. Each row reports the distinct source-entry count, combo count, signed `sumw`, and `sumw2` computed as the sum of squared combo weights. Preserve source-entry identities for downstream grouped resampling. Treat any event-grouped variance calculation as a separate diagnostic.
+**Implemented.** `gluex.plotting.plot_cut_flow()` plots ordered selection stages directly from their datasets, and `gluex.selection.subtract_accidentals()` returns a laddu dataset with hybrid or sideband weights. Analysis Tree reads supply the measured beam energy when available for RF calibration. [Selection guide](selection.md)
+
+**Cut-flow API.** `gluex.plotting.plot_cut_flow()` takes an ordered sequence of `(label, dataset)` stages after the caller applies their cuts and weights. The panels show the distinct source-entry count, combo count, signed `sumw`, and `sumw2` computed as the sum of squared combo weights. Preserve source-entry identities for downstream grouped resampling. Treat any event-grouped variance calculation as a separate diagnostic.
 
 **Approved accidental-subtraction API.** One opt-in `gluex.selection.subtract_accidentals()` operation returns a weighted dataset. Default to `AccidentalMethod.HYBRID`, which ranks by the lowest valid χ²/NDF and breaks ties by original combo index. `AccidentalMethod.SIDEBAND` applies the same RF weighting to all eligible combos without ranking. The caller chooses the reaction cuts and their order. Apply accidental factors multiplicatively to the input weights.
 
@@ -255,7 +257,7 @@ These are public namespaces for discussion. Existing event formats and generatio
 | `gluex.moments` | New | Optional adapter from datasets and GlueX conventions to momentous. |
 | `gluex.amptools` and `gluex.pawian` | New | Config import and export. Both can reuse `gluex.io` for event files. |
 | `gluex.systematics` | New | Barlow comparisons and reusable systematic-variation results. |
-| `gluex.diagnostics` and `gluex.plotting` | New | Diagnostics covers cut flow and reusable calculations as needed. Plotting supplies one-call diagnostic plots and the opt-in Matplotlib style. |
+| `gluex.plotting` | New | Cut flow, other one-call diagnostic plots, and the opt-in Matplotlib style. |
 | `gluex.selection` | New | GlueX combination selection and RF accidental subtraction. |
 | `gluex.pdg` | New | Exact edition-qualified PDG quantities and snapshot-pinned measurement references through pdg-rs. |
 | `gx.workflows` | Extend | Expose the laddu luminosity adapter on the existing workflow result. Run and calibration coverage is deferred. |
@@ -374,18 +376,19 @@ with plt.style.context("gluex.plotting.gluex"):
 gluex.plotting.add_preliminary_logo(ax)
 ```
 
-**Apply hybrid accidental subtraction and report the cut flow.** The RF configuration overrides the default outer limit and additionally skips bucket `+3`.
+**Apply hybrid accidental subtraction and plot the cut flow.** The RF configuration overrides the default outer limit and additionally skips bucket `+3`.
 
 ```python
 weighted = gluex.selection.subtract_accidentals(
     quality_selected,
     rf=gluex.selection.RFConfig(max_side_bucket=3, skip_buckets=(-1, 1, 3)),
 )
-flow = gluex.diagnostics.cut_flow([
-    ("input", data),
-    ("kinfit", quality_selected),
-    ("hybrid RF", weighted),
-])
+with plt.style.context("gluex.plotting.gluex"):
+    figure = gluex.plotting.plot_cut_flow([
+        ("input", data),
+        ("kinfit", quality_selected),
+        ("hybrid RF", weighted),
+    ])
 ```
 
 **Plan and generate a multi-run HDDM sample.** The input flux spectra already cover the requested photon-energy window.

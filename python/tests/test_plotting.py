@@ -10,11 +10,11 @@ import numpy as np
 import pytest
 from gluex import Particle
 from gluex.channels import Reaction
-from gluex.plotting import add_preliminary_logo, plot_kinfit_quality, plot_mass_combinations
+from gluex.plotting import add_preliminary_logo, plot_cut_flow, plot_kinfit_quality, plot_mass_combinations
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
-    from matplotlib.patches import StepPatch
+    from matplotlib.patches import Rectangle, StepPatch
 
 matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
@@ -38,6 +38,46 @@ def test_style_is_available_as_a_scoped_matplotlib_style():
         assert ax.get_facecolor() == (1.0, 1.0, 1.0, 1.0)
         assert ax.child_axes == []
     assert tuple(plt.rcParams["figure.figsize"]) == original_size
+
+
+def _cut_stage(source_entries, weights, **extra_columns) -> ld.Dataset:
+    return ld.Dataset.from_arrays(
+        p4s={}, scalars={}, weights=weights,
+        columns={
+            "source_entry": np.asarray(source_entries, dtype=np.uint64),
+            **{name: np.asarray(values, dtype=np.uint32) for name, values in extra_columns.items()},
+        },
+    )
+
+
+def test_cut_flow_log_axes_keep_positive_values_and_label_nonpositive_values():
+    data = _cut_stage(
+        [0] * 10, [1.0] * 10, run_number=[10] * 8 + [11] * 2, source_file=[1] * 4 + [2] * 4 + [1] * 2,
+    )
+    sidebands = _cut_stage([0] * 5, [-0.5] * 5, run_number=[10] * 5, source_file=[1, 1, 1, 2, 2])
+    stages = [("Input", data), ("Sidebands", sidebands), ("Empty", _cut_stage([], []))]
+    with plt.style.context("gluex.plotting.gluex"):
+        figure = plot_cut_flow(stages, log_y=True)
+        figure.canvas.draw()
+    counts, weights = figure.axes
+    assert counts.get_yscale() == weights.get_yscale() == "log"
+    np.testing.assert_allclose(weights.yaxis.get_transform().transform([1, 10, 100]), [0, 1, 2])
+    for ax, expected in [(counts, [3, 2, 10, 5]), (weights, [10, 10, 1.25])]:
+        bars = [cast("Rectangle", patch) for patch in ax.patches]
+        np.testing.assert_allclose([bar.get_y() + bar.get_height() for bar in bars], expected)
+    assert [text.get_text() for text in weights.texts] == ["-2.5", "0", "0"]
+    assert [label.get_text() for label in counts.get_xticklabels()] == ["Input", "Sidebands", "Empty"]
+
+    linear = plot_cut_flow(stages).axes[1]
+    assert linear.get_yscale() == "linear"
+    assert any(cast("Rectangle", patch).get_height() == -2.5 for patch in linear.patches)
+
+
+def test_cut_flow_can_plot_a_stage_with_only_zero_values_on_log_axes():
+    figure = plot_cut_flow([("Empty", _cut_stage([], []))], log_y=True)
+    figure.canvas.draw()
+    assert all(ax.get_ylim() == (1.0, 10.0) for ax in figure.axes)
+    assert [[text.get_text() for text in ax.texts] for ax in figure.axes] == [["0", "0"], ["0", "0"]]
 
 
 def test_logo_uses_transparency_and_avoids_an_existing_legend():
