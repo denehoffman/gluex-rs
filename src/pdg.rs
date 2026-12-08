@@ -356,7 +356,9 @@ fn parse_identifier(input: &str) -> Result<(String, &str), PdgSourceError> {
         .split_once('.')
         .map_or((base, None), |(a, b)| (a, Some(b)));
     if prefix.is_empty()
-        || !prefix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        || !prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-'))
         || mode
             .is_some_and(|mode| mode.is_empty() || !mode.bytes().all(|byte| byte.is_ascii_digit()))
         || edition.len() != 4
