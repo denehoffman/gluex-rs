@@ -51,6 +51,8 @@ pub mod io;
 
 /// Photon-flux and tagged-luminosity calculations.
 pub mod lumi;
+/// Edition-pinned particle properties and individual PDG measurements.
+pub mod pdg;
 /// Partial-wave models for `GlueX` photoproduction.
 pub mod pwa;
 /// Run Conditions Database access and predicate builders.

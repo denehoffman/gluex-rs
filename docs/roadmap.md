@@ -218,9 +218,11 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 14. PDG branching fractions and properties through pdg-rs
 
-**Approved quantity lookup.** Resolve exact PDG quantity identifiers pinned to an edition year using the official `PDGID/YYYY` syntax. The Python sketch uses `source.quantity("S012.1/2025")`. Open an explicit local or cached PDG snapshot once and reuse it for lookups. Return the identifier, edition, snapshot release, units, central value and uncertainty where defined, and the value kind, including fitted values, averages, limits, and ratios. Use pdg-rs to find identifiers and inspect related quantities. Keep downloads explicit and preserve the deterministic generation constants until the generation API gains an explicit PDG input. [PDG Identifier syntax](https://pdgapi.lbl.gov/doc/pdgidentifiers.html), [pdg-rs](https://github.com/denehoffman/pdg-rs)
+**Implemented.** The read-only snapshot handle returns exact summary or Listings quantities and can save and resolve individual measurement references. [PDG guide](pdg.md)
 
-**Approved measurement references.** Enumerate measurements attached to an exact edition-qualified quantity. Expose a self-contained, serializable `.ref` on each value, carrying the snapshot identity, PDG quantity, measurement-row and value identifiers, and citation details such as the PDG publication label, title, and DOI or INSPIRE identifier when available. Include the value-column label and relevant Listings comment for identification. Use `source.measurement(ref)` to retrieve that exact value and verify the snapshot and identifiers. Measurement row keys are local to a database snapshot, and a single publication can supply multiple values. [PDG database schema](https://pdgapi.lbl.gov/doc/schema.html), [PDG measurement API](https://pdgapi.lbl.gov/doc/pdg.measurement.html)
+**Approved quantity lookup.** Resolve exact PDG quantity identifiers pinned to an edition year using the official `PDGID/YYYY` syntax. The Python sketch uses `source.quantity("S012.1/2025")`. Open a local snapshot once and reuse it for lookups. Use `download=True` to populate a missing file at the explicit path, configured path, or default cache location. Return the identifier, edition, snapshot release, units, central value and uncertainty where defined, and the value kind, including fitted values, averages, limits, and ratios. Use pdg-rs to find identifiers and inspect related quantities. Preserve the deterministic generation constants until the generation API gains an explicit PDG input. [PDG Identifier syntax](https://pdgapi.lbl.gov/doc/pdgidentifiers.html), [pdg-rs](https://github.com/denehoffman/pdg-rs)
+
+**Approved pinned measurements.** Enumerate measurements attached to an exact edition-qualified quantity. Save a measurement with `measurement.to_json()` and restore it with `PdgMeasurement.from_json(text)`. Store the value, snapshot identity, PDG quantity, both row identifiers, citation details, value-column label, and Listings comment. Pass `source=` to verify the pin and retrieve the value from the matching snapshot. Measurement row keys are local to a database snapshot, and a single publication can supply multiple values. [PDG database schema](https://pdgapi.lbl.gov/doc/schema.html), [PDG measurement API](https://pdgapi.lbl.gov/doc/pdg.measurement.html)
 
 Use `K_S → π⁺π⁻` as the first end-to-end check. For two `K_S` decays, the visible fraction is `B²` and its propagated uncertainty uses one shared `B`. Cross sections corrected with the same branching fraction share a normalization uncertainty. [pdg-rs](https://github.com/denehoffman/pdg-rs), [official PDG data releases](https://pdg.lbl.gov/2026/api/index.html), [`K_S` listing](https://pdg.lbl.gov/2026/listings/rpp2026-list-K-zero-S.pdf), [`K_S K_S` constants](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/constants.py#L48)
 
@@ -341,12 +343,14 @@ config = gluex.amptools.AmpToolsConfig(amptools_path)
 models = config.to_laddu()
 ```
 
-**Retrieve a pinned branching fraction and an individual measurement.** Find the PDG identifier with pdg-rs. A `saved_measurement_ref` comes from the `.ref` of a value enumerated under an exact quantity, for example `source.measurements(pdgid="S012R1/2025")` for the related Listings quantity.
+**Retrieve a pinned branching fraction and an individual measurement.** Find the PDG identifier with pdg-rs. The related Listings quantity `S012R1/2025` carries the individual measurement.
 
 ```python
 source = gluex.pdg.open(pdg_snapshot)
 br = source.quantity("S012.1/2025")
-measurement = source.measurement(saved_measurement_ref)
+measurement, = source.measurements("S012R1/2025")
+saved = measurement.to_json()
+measurement = gluex.pdg.PdgMeasurement.from_json(saved, source=source)
 ```
 
 **Connect GlueX normalization to a laddu fit.** The energy window matches the fitted sample and aligns with the luminosity bins. The two identical decays reuse the same branching-fraction estimate.
