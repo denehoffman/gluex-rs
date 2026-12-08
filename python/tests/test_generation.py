@@ -9,7 +9,65 @@ from typing import cast
 import laddu
 import numpy as np
 import pytest
-from gluex import generation
+from gluex import Histogram, generation
+
+
+def test_run_plan_allocates_flux_with_stable_ties_and_seeds() -> None:
+    flux = {
+        50697: Histogram([0.0, 2.0], [8.2, 8.5, 8.8]),
+        50685: Histogram([2.0, 0.0], [8.2, 8.4, 8.8]),
+        50688: Histogram([2.0, 2.0], [8.2, 8.5, 8.8]),
+        50699: Histogram([0.0], [8.2, 8.8]),
+    }
+    plan = generation.RunPlan(flux, events=10, seed=42)
+    assert plan.events == 10
+    assert plan.seed == 42
+    assert plan.energy_range == (8.2, 8.8)
+    assert plan.provenance is None
+    assert [(run.run_number, run.events, run.integrated_flux) for run in plan.runs] == [
+        (50685, 3, 2.0), (50688, 5, 4.0), (50697, 2, 2.0), (50699, 0, 0.0),
+    ]
+    seeds = {run.run_number: run.seed for run in plan.runs}
+    assert len(set(seeds.values())) == len(flux)
+    reordered = generation.RunPlan(dict(reversed(flux.items())), events=10, seed=42)
+    assert [(run.events, run.seed) for run in plan.runs] == [(run.events, run.seed) for run in reordered.runs]
+    subset = generation.RunPlan({50697: flux[50697]}, events=1, seed=42)
+    assert subset.runs[0].seed == seeds[50697]
+
+
+def test_run_plan_explicit_counts_keep_each_runs_spectrum() -> None:
+    first = Histogram([1.0, 3.0], [8.2, 8.5, 8.8], errors=[0.2, 0.3])
+    second = Histogram([9.0, 0.0], [8.2, 8.5, 8.8])
+    plan = generation.RunPlan({50685: first, 50697: second}, events={50685: 8, 50697: 2})
+    assert plan.events == 10
+    assert [run.events for run in plan.runs] == [8, 2]
+    assert [run.flux_source_run for run in plan.runs] == [50685, 50697]
+    assert [run.beam_spectrum.counts for run in plan.runs] == [first.counts, second.counts]
+    assert plan.runs[0].beam_spectrum.errors == first.errors
+
+
+@pytest.mark.parametrize(('second_counts', 'second_edges', 'events', 'message'), [
+    ([1.0], [8.1, 8.8], 10, 'common energy window'),
+    ([-1.0], [8.2, 8.8], 10, 'nonnegative'),
+    ([0.0], [8.2, 8.8], {50685: 1, 50697: 1}, 'positive event count but zero tagged flux'),
+    ([1.0], [8.2, 8.8], {50685: 1}, 'missing explicit event count for run 50697'),
+    ([1.0], [8.2, 8.8], {50685: 1, 50700: 1}, 'no flux spectrum for explicitly allocated run 50700'),
+])
+def test_run_plan_rejects_invalid_inputs(
+    second_counts: list[float], second_edges: list[float], events: int | dict[int, int], message: str,
+) -> None:
+    flux = {50685: Histogram([1.0], [8.2, 8.8]), 50697: Histogram(second_counts, second_edges)}
+    with pytest.raises(ValueError, match=message):
+        generation.RunPlan(flux, events=events)
+
+
+def test_run_plan_requires_events_and_usable_flux() -> None:
+    with pytest.raises(ValueError, match='no run spectra'):
+        generation.RunPlan({}, events=10)
+    with pytest.raises(ValueError, match='at least one event'):
+        generation.RunPlan({50685: Histogram([1.0], [8.2, 8.8])}, events=0)
+    with pytest.raises(ValueError, match='positive total tagged flux'):
+        generation.RunPlan({50685: Histogram([0.0], [8.2, 8.8])}, events=10)
 
 
 def _channel() -> laddu.Channel:

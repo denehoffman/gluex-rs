@@ -242,6 +242,8 @@ Keep as a backlog candidate. Given a `RunSet` and named calibration paths, a rep
 
 ### 17. Run-aware event generation and closure
 
+**Implemented run planning.** `gluex.generation.RunPlan` takes a luminosity query or per-run tagged-flux histograms and records each spectrum, count, seed, and available provenance. [Generation guide](generation.md#plan-events-by-run)
+
 **Approved run plan.** Build an inspectable plan from calibrated per-run tagged flux in the requested photon-energy window. Record each run’s event count, beam-energy spectrum, reproducible seed, and flux provenance. Use the existing single-run generator to write one HDDM file per run. [Generation](generation.md), [luminosity workflow](luminosity.md)
 
 **Approved event allocation.** By default, apportion the requested total in proportion to the integrated tagged flux in the selected window, with deterministic rounding that preserves the total. Allow explicit per-run counts. Each run uses its own beam-energy spectrum in both cases.
@@ -397,11 +399,12 @@ with plt.style.context("gluex.plotting.gluex"):
     ])
 ```
 
-**Plan and generate a multi-run HDDM sample.** The input flux spectra already cover the requested photon-energy window.
+**Inspect a multi-run generation plan.** The input flux spectra already cover the requested photon-energy window.
 
 ```python
-plan = gluex.generation.RunPlan.from_flux(per_run_flux, events=100_000, seed=42)
-outputs = plan.run(config, output_dir=output_dir)
+plan = gluex.generation.RunPlan(per_run_flux, events=100_000, seed=42)
+for run in plan.runs:
+    print(run.run_number, run.events, run.seed)
 ```
 
 ## Fix candidates by impact and difficulty

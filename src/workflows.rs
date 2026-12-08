@@ -124,6 +124,20 @@ pub struct LuminosityQuery {
     execution: ExecutionOptions,
 }
 
+struct LuminosityInputs {
+    histograms: FluxHistograms,
+    batch: LuminosityBatch,
+    sources: BTreeMap<RunNumber, RunNumber>,
+    report: LuminosityReport,
+    provenance: LuminosityProvenance,
+}
+
+pub(crate) struct GenerationFlux {
+    pub(crate) spectra: BTreeMap<RunNumber, (RunNumber, Histogram)>,
+    pub(crate) report: LuminosityReport,
+    pub(crate) provenance: LuminosityProvenance,
+}
+
 impl LuminosityQuery {
     /// Restrict detector contributions to each run's coherent peak.
     #[must_use]
@@ -189,6 +203,58 @@ impl LuminosityQuery {
     }
 
     fn collect_inner(&self) -> Result<LuminosityResult, WorkflowError> {
+        let LuminosityInputs {
+            mut histograms,
+            batch,
+            sources,
+            report,
+            provenance,
+        } = self.resolve_inputs()?;
+        let mut source_multiplicities = BTreeMap::new();
+        for source in sources.into_values() {
+            *source_multiplicities.entry(source).or_insert(0.0) += 1.0;
+        }
+        let (counting_errors, target_density_shifts) = accumulate_luminosity(
+            &mut histograms,
+            &batch,
+            source_multiplicities,
+            &self.execution,
+        )?;
+        Ok(LuminosityResult {
+            histograms,
+            counting_errors,
+            target_density_shifts,
+            provenance,
+            report,
+        })
+    }
+
+    pub(crate) fn collect_generation_flux(&self) -> Result<GenerationFlux, WorkflowError> {
+        crate::execution::execute_terminal(self, |query| {
+            let LuminosityInputs {
+                batch,
+                sources,
+                report,
+                provenance,
+                ..
+            } = query.resolve_inputs()?;
+            let mut spectra = BTreeMap::new();
+            for (run, source) in sources {
+                if query.execution.interrupted() {
+                    return Err(WorkflowError::Interrupted);
+                }
+                let flux = &batch.runs[&source].histograms.tagged_flux;
+                spectra.insert(run, (source, flux.clone()));
+            }
+            Ok(GenerationFlux {
+                spectra,
+                report,
+                provenance,
+            })
+        })
+    }
+
+    fn resolve_inputs(&self) -> Result<LuminosityInputs, WorkflowError> {
         let rcdb = self.sources.rcdb()?.clone();
         let ccdb = self.sources.ccdb()?.clone();
         let rcdb_source = rcdb.connection_path().to_owned();
@@ -207,9 +273,8 @@ impl LuminosityQuery {
         };
         let mut resolved =
             resolve_reconstruction(&resolution_runs, &self.reconstruction, source_opened_at)?;
-        let mut histograms = empty_histograms(&self.edges)?;
-        let mut source_multiplicities = BTreeMap::new();
-        let mut used_runs = Vec::new();
+        let histograms = empty_histograms(&self.edges)?;
+        let mut sources = BTreeMap::new();
         let mut excluded_runs = Vec::new();
         let mut substitutions = Vec::new();
         let mut batch = self.fetch_run_luminosity(&calculator, resolution_runs, &resolved)?;
@@ -224,8 +289,7 @@ impl LuminosityQuery {
                 continue;
             }
             if batch.runs.contains_key(&run) {
-                *source_multiplicities.entry(run).or_insert(0.0) += 1.0;
-                used_runs.push(run);
+                sources.insert(run, run);
                 continue;
             }
             let input = batch
@@ -252,33 +316,26 @@ impl LuminosityQuery {
                     &mut resolved,
                     source_opened_at,
                 )?;
-                *source_multiplicities.entry(fallback_run).or_insert(0.0) += 1.0;
-                used_runs.push(run);
+                sources.insert(run, fallback_run);
                 substitutions.push((run, fallback_run));
                 continue;
             }
             return Err(LuminosityError::MissingRunInput { run, input }.into());
         }
-        let (counting_errors, target_density_shifts) = accumulate_luminosity(
-            &mut histograms,
-            &batch,
-            source_multiplicities,
-            &self.execution,
-        )?;
         let report = LuminosityReport {
             selected_runs: self.runs.numbers().to_vec(),
-            used_runs,
+            used_runs: sources.keys().copied().collect(),
             excluded_runs,
             substitutions,
             complete: true,
         };
         let provenance = self.provenance(rcdb_source, ccdb_source, resolved, source_opened_at);
-        Ok(LuminosityResult {
+        Ok(LuminosityInputs {
             histograms,
-            counting_errors,
-            target_density_shifts,
-            provenance,
+            batch,
+            sources,
             report,
+            provenance,
         })
     }
 

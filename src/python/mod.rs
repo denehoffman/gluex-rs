@@ -21,6 +21,7 @@ mod pwa;
 mod raw;
 mod rcdb;
 mod root_tree;
+mod run_plan;
 mod runs;
 mod session;
 mod systematics;
