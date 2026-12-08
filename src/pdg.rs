@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use laddu::prelude::{Estimate, LikelihoodError};
 use pdg_rs::{Pdg, PdgMeasurementValueRow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -45,6 +46,15 @@ pub enum PdgSourceError {
     /// Saved measurement data could not be read or written as JSON.
     #[error("invalid PDG measurement JSON: {0}")]
     MeasurementJson(#[from] serde_json::Error),
+    /// The value is missing or represents a limit or range.
+    #[error("PDG value {0} is not a numerical point estimate")]
+    NotPointEstimate(String),
+    /// The errors cannot be represented by one standard uncertainty.
+    #[error("PDG value {0} has asymmetric or one-sided uncertainties")]
+    AsymmetricUncertainty(String),
+    /// The value or standard uncertainty could not be represented in laddu.
+    #[error(transparent)]
+    Estimate(#[from] LikelihoodError),
     /// Snapshot content cannot be read.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -107,6 +117,27 @@ pub struct PdgQuantity {
     pub display_value_text: String,
 }
 
+impl PdgQuantity {
+    /// Converts the point value and its symmetric uncertainty to a laddu estimate.
+    /// Repeated conversions of the same quantity and snapshot share an uncertainty source.
+    ///
+    /// # Errors
+    /// Rejects absent values, limits, ranges, and asymmetric or invalid uncertainties.
+    pub fn to_laddu(&self) -> Result<Estimate, PdgSourceError> {
+        let mut identity = Sha256::new();
+        identity.update(b"gluex.pdg.quantity\0");
+        identity.update(&self.snapshot.sha256);
+        identity.update(&self.pdgid);
+        point_estimate(
+            &self.pdgid,
+            self.value,
+            self.limit_type.as_deref(),
+            [self.error_positive, self.error_negative],
+            identity,
+        )
+    }
+}
+
 /// One value reported by an individual publication in the PDG Listings.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(
@@ -162,6 +193,27 @@ pub struct PdgMeasurement {
 }
 
 impl PdgMeasurement {
+    /// Converts the point value and its symmetric uncertainty to a laddu estimate.
+    /// Repeated conversions of the same pinned measurement share an uncertainty source.
+    ///
+    /// # Errors
+    /// Rejects absent values, limits, ranges, and asymmetric or invalid uncertainties.
+    pub fn to_laddu(&self) -> Result<Estimate, PdgSourceError> {
+        let mut identity = Sha256::new();
+        identity.update(b"gluex.pdg.measurement\0");
+        identity.update(&self.snapshot.sha256);
+        identity.update(self.measurement_id.to_be_bytes());
+        identity.update(self.value_id.to_be_bytes());
+        identity.update(&self.pdgid);
+        point_estimate(
+            &self.pdgid,
+            self.value,
+            self.limit_type.as_deref(),
+            [self.error_positive, self.error_negative],
+            identity,
+        )
+    }
+
     /// Serialize the measurement, its citation, and the identifiers needed to restore it.
     ///
     /// # Errors
@@ -180,6 +232,32 @@ impl PdgMeasurement {
             Some(source) => source.restore_measurement(&saved),
             None => Ok(saved),
         }
+    }
+}
+
+fn point_estimate(
+    pdgid: &str,
+    value: Option<f64>,
+    limit: Option<&str>,
+    errors: [Option<f64>; 2],
+    identity: Sha256,
+) -> Result<Estimate, PdgSourceError> {
+    let Some(value) = value.filter(|_| limit.is_none()) else {
+        return Err(PdgSourceError::NotPointEstimate(pdgid.to_owned()));
+    };
+    match errors {
+        [None, None] => Ok(Estimate::central(value)?),
+        [Some(positive), Some(negative)] if positive.to_bits() == negative.to_bits() => {
+            let mut bytes = [0; 8];
+            bytes.copy_from_slice(&identity.finalize()[..8]);
+            // laddu allocates automatic uncertainty IDs in the upper half of u64.
+            let source_id = u64::from_be_bytes(bytes) & (u64::MAX >> 1);
+            Ok(
+                Estimate::with_source_id(value, Vec::new(), Some(source_id))?
+                    .with_standard_error(positive)?,
+            )
+        }
+        _ => Err(PdgSourceError::AsymmetricUncertainty(pdgid.to_owned())),
     }
 }
 

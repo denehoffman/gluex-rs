@@ -23,6 +23,8 @@ print(br.snapshot.data_release, br.snapshot.sha256)
 
 Use `quantity()` for the value PDG recommends or reports for a property in a given edition. For example, use `S012.1/2025` as the branching fraction in a Kₛ → π⁺π⁻ normalization. The 2025 snapshot gives a fitted fraction of about 0.69195127 with uncertainty 0.00050885. Results include units, value kind, and any limit information. The unique Summary Tables row takes precedence, and a sole Listings value can also be retrieved. Use pdg-rs to find the identifier for a property or decay. [PDG identifier syntax](https://pdgapi.lbl.gov/doc/pdgidentifiers.html), [PDG database schema](https://pdgapi.lbl.gov/doc/schema.html)
 
+Use `quantity.to_laddu()` or `measurement.to_laddu()` to make a `laddu.Estimate` from a numerical point value. The adapter carries a symmetric uncertainty when present and shares its source ID across conversions of the same pin. The original PDG object retains units and provenance. Limits and asymmetric or one-sided errors raise `ValueError`. For asymmetric results, choose an uncertainty model explicitly before constructing a laddu estimate. [Cross-section example](cross-sections.md)
+
 ## Pin a specific measurement
 
 Use `measurements()` to inspect an individual publication or pin one of its reported values. For the 2025 Kₛ example, `S012R1/2025` is the related Listings identifier with the Doyle 1969 measurement. A publication can contribute multiple values.

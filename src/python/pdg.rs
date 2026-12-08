@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 
+use laddu::prelude::Estimate;
 use parking_lot::Mutex;
 use pyo3::{
     exceptions::{PyFileNotFoundError, PyKeyError, PyOSError, PyRuntimeError, PyValueError},
     prelude::*,
+    types::PyDict,
 };
 
+use super::laddu_types::LadduOutput;
 use crate::pdg::{PdgSource, PdgSourceError};
 
 fn python_error(error: PdgSourceError) -> PyErr {
@@ -19,7 +22,10 @@ fn python_error(error: PdgSourceError) -> PyErr {
         | PdgSourceError::AmbiguousQuantity(_)
         | PdgSourceError::MeasurementEdition { .. }
         | PdgSourceError::MeasurementJson(_)
-        | PdgSourceError::SnapshotMismatch => PyValueError::new_err(message),
+        | PdgSourceError::SnapshotMismatch
+        | PdgSourceError::NotPointEstimate(_)
+        | PdgSourceError::AsymmetricUncertainty(_)
+        | PdgSourceError::Estimate(_) => PyValueError::new_err(message),
         PdgSourceError::Database(
             PdgError::DatabaseFileMissing(_) | PdgError::OfflineDatabaseMissing(_),
         ) => PyFileNotFoundError::new_err(format!(
@@ -30,11 +36,22 @@ fn python_error(error: PdgSourceError) -> PyErr {
     }
 }
 
+fn python_estimate(py: Python<'_>, estimate: &Estimate) -> PyResult<LadduOutput<Estimate>> {
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("standard_error", estimate.standard_error())?;
+    kwargs.set_item("source_id", estimate.source_id())?;
+    let estimate = py
+        .import("laddu")?
+        .getattr("Estimate")?
+        .call((estimate.value(),), Some(&kwargs))?;
+    Ok(LadduOutput::new(estimate))
+}
+
 #[pyo3::pymodule(submodule)]
 pub(crate) mod pdg {
     use pyo3::prelude::*;
 
-    use super::{Mutex, PathBuf, PdgSource, python_error};
+    use super::{Estimate, LadduOutput, Mutex, PathBuf, PdgSource, python_error, python_estimate};
 
     #[pymodule_export]
     use crate::pdg::{PdgMeasurement, PdgQuantity, PdgSnapshot};
@@ -69,7 +86,22 @@ pub(crate) mod pdg {
     }
 
     #[pymethods]
+    impl PdgQuantity {
+        /// Convert a point value with a symmetric uncertainty to a laddu estimate.
+        #[pyo3(name = "to_laddu")]
+        fn py_to_laddu(&self, py: Python<'_>) -> PyResult<LadduOutput<Estimate>> {
+            python_estimate(py, &self.to_laddu().map_err(python_error)?)
+        }
+    }
+
+    #[pymethods]
     impl PdgMeasurement {
+        /// Convert a point value with a symmetric uncertainty to a laddu estimate.
+        #[pyo3(name = "to_laddu")]
+        fn py_to_laddu(&self, py: Python<'_>) -> PyResult<LadduOutput<Estimate>> {
+            python_estimate(py, &self.to_laddu().map_err(python_error)?)
+        }
+
         /// Serialize the measurement, citation, and snapshot identifiers to JSON.
         #[pyo3(name = "to_json")]
         fn py_to_json(&self) -> PyResult<String> {

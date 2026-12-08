@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 
 import gluex
+import laddu as ld
 import pytest
 
 
@@ -114,6 +115,37 @@ def test_pdg_identifiers_can_contain_charge_signs(snapshot_path):
     assert gluex.pdg.PdgMeasurement.from_json(measurement.to_json(), source=source).value_id == 32
     with pytest.raises(ValueError, match="PDGID/YYYY"):
         source.quantity("S010F+E/25")
+
+
+def test_laddu_estimates_use_the_pinned_uncertainty_source(snapshot_path, tmp_path):
+    source = gluex.pdg.open(snapshot_path)
+    quantity = source.quantity("S012.1/2024")
+    fraction = quantity.to_laddu()
+    assert isinstance(fraction, ld.Estimate)
+    assert fraction.central == 0.691
+    assert fraction.standard_error == 0.001
+
+    copy = tmp_path / "copy.sqlite"
+    shutil.copyfile(snapshot_path, copy)
+    again = gluex.pdg.open(copy).quantity("S012.1/2024").to_laddu()
+    assert fraction.source_id == again.source_id
+    assert (fraction * again).standard_error == pytest.approx(2 * 0.691 * 0.001)
+
+    first, second = source.measurements("S012R1/2025")
+    first_estimate = first.to_laddu()
+    assert first_estimate.source_id is not None
+    assert first_estimate.source_id != second.to_laddu().source_id
+    restored = gluex.pdg.PdgMeasurement.from_json(first.to_json()).to_laddu()
+    assert restored.source_id == first_estimate.source_id
+    assert restored.standard_error == 0.01
+
+    point = source.quantity("S010F+E/2025").to_laddu()
+    assert point.central == 0.133
+    assert point.standard_error is None
+    with pytest.raises(ValueError, match="asymmetric or one-sided"):
+        source.quantity("S012.1/2025").to_laddu()
+    with pytest.raises(ValueError, match="numerical point estimate"):
+        source.quantity("S012.2/2025").to_laddu()
 
 
 def test_pdg_measurement_pin_uses_both_row_ids_and_snapshot(snapshot_path, tmp_path):
