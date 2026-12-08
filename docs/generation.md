@@ -69,3 +69,17 @@ for run_number, output in outputs.items():
 ```
 
 The output directory is created if needed. Each positive allocation produces one `run_<number>.hddm` file. Destinations are checked before generation starts. Pass `force=True` to replace existing files. Each file is published atomically. If a run fails, previously completed files remain available and an existing destination for the failed run is preserved.
+
+## Check the extraction with a toy acceptance
+
+Run the example from the repository root. [Example source](../examples/run_generation_closure.rs)
+
+```console
+cargo run --example run_generation_closure
+```
+
+The example injects a cross section of 50 pb for two simulated runs with exposures of 40 and 60 pb⁻¹. The run plan generates 2,000 and 3,000 pseudo-data events, respectively. An independent MC plan generates 10,000 events per run. Both plans write HDDM files in a temporary directory.
+
+The example reads the files back and accepts each event with a probability that rises linearly from 15% at 8.2 GeV to 65% at 8.8 GeV. The two runs populate different energy bins, so they have different efficiencies. The extraction estimates each efficiency from the independent MC. It uses laddu's absolute-rate cross section with the analytic fit for a constant intensity, then combines the runs using their exposures.
+
+The example propagates counting uncertainties from the pseudo-data selection and the MC efficiencies. It prints the recovered cross section and exits with an error if it differs from the injected value by more than four standard deviations.
