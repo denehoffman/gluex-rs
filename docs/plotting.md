@@ -1,6 +1,6 @@
 # Quick diagnostic plots
 
-Install `gluex-rs[plots]` to make the figures with Matplotlib. These helpers use the named columns in a laddu dataset. [Loading Analysis Trees](format-io.md#gluex-analysis-trees)
+Install `gluex-rs[plots]` to make the figures with Matplotlib. The kinematic-fit and invariant-mass helpers use the named columns in a laddu dataset. [Loading Analysis Trees](format-io.md#gluex-analysis-trees)
 
 ## Kinematic-fit quality
 
@@ -38,6 +38,25 @@ The default pool contains the final-state leaves in reaction order and generates
 For photon production on a stationary proton, the default mass range starts at the sum of the selected mass thresholds. The upper edge is the maximum center-of-mass energy minus the masses of the remaining final-state leaves, including the recoil when it lies outside the combination. For a broad parent with specified daughters, the threshold comes from its daughters. The beam energy comes from the largest finite positive energy in the supplied samples or from an explicit `beam_energy_max=`.
 
 Each panel names its range source. For an inclusive or otherwise unresolved threshold, both samples use a range based on their observed masses. Pass `range=(low, high)` to apply manual limits to every panel. Each panel has a legend with underflow, overflow, and invalid rows for each sample.
+
+## Cut flow
+
+Pass the labeled datasets in selection order. The two panels show source entries and combos, and the signed and squared-weight totals. [Counting events and weights](selection.md#count-events-and-weights)
+
+```python
+import gluex
+import matplotlib.pyplot as plt
+
+with plt.style.context("gluex.plotting.gluex"):
+    figure = gluex.plotting.plot_cut_flow([
+        ("Input", data),
+        ("Fit cut", quality_selected),
+        ("Hybrid RF", weighted),
+    ], log_y=True)
+    figure.savefig("cut-flow.pdf")
+```
+
+The default uses a linear y-axis. On the base-10 axes, zero and negative values appear as colored labels at the bottom of their panel.
 
 ## GlueX style and Preliminary logo
 

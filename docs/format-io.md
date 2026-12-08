@@ -95,7 +95,7 @@ data.write_to(laddu.ParquetSink("analysis.parquet"))
 
 If a file contains multiple TTrees, pass `tree=` to select one. The reader loads projected branches in blocks of tree entries and streams one row per stored combination, in tree-entry and combination order. It uses each combination's indices to look up shared measured vectors. Each row carries exact integer `run_number`, `event_number`, `source_entry`, `combo_index`, and `beam_index` columns. The zero-based source entry identifies the parent event within the input file and tree.
 
-The schema includes available standard fields by default, including fit χ² and NDF, measured RF and beam timing, measured beam position, and target-center Z. Inspect `tree.available_standard_fields` to see what the file supplies. Pass an explicit list of `AnalysisTreeStandardField` values to `standard_fields=` to select a subset.
+The schema includes available standard fields by default, including fit χ² and NDF, measured RF and beam timing, measured beam position and energy, and target-center Z. The `BeamEnergy` field gives `beam_energy_measured` even if the schema uses a fitted beam four-vector. Inspect `tree.available_standard_fields` to see what the file supplies. Pass an explicit list of `AnalysisTreeStandardField` values to `standard_fields=` to select a subset. [Accidental subtraction](selection.md)
 
 ## GlueX Thrown Trees
 

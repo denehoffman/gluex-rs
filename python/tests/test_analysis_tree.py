@@ -19,6 +19,7 @@ def test_analysis_tree_flattens_combos_and_preserves_exact_identity(tmp_path: Pa
     assert 'Target' in tree.particles
     assert tree.target_center_z == 65.124
     assert gluex.io.AnalysisTreeStandardField.RfTime not in tree.available_standard_fields
+    assert gluex.io.AnalysisTreeStandardField.BeamEnergy in tree.available_standard_fields
     schema = gluex.io.AnalysisTreeSchema(
         p4s={'beam': tree.beam.measured, 'fitted_beam': tree.beam.fitted},
     )
@@ -40,6 +41,7 @@ def test_analysis_tree_flattens_combos_and_preserves_exact_identity(tmp_path: Pa
     np.testing.assert_array_equal(flat.column('beam_index'), [0, 1, 0])
     np.testing.assert_array_equal(flat.column('kinfit_ndf'), [1, 1, 2])
     np.testing.assert_allclose(flat.column('beam_time_measured'), [11, 22, 11])
+    np.testing.assert_array_equal(flat.column('beam_energy_measured'), [4, 7, 4])
     np.testing.assert_allclose(flat.column('target_center_z'), 65.124)
 
 
