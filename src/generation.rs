@@ -426,7 +426,7 @@ impl HddmSink {
                         parentid: 0,
                         pdgtype,
                         type_: particle.into(),
-                        momentum: momentum(event.p4(*column)),
+                        momentum: Some(momentum(event.p4(*column))),
                         polarization: None,
                         properties: Some(properties(*particle)),
                     })
@@ -434,46 +434,46 @@ impl HddmSink {
                 .collect::<LadduDataResult<Vec<_>>>()?;
             let record = Hddm {
                 geometry: None,
-                physics_event: vec![PhysicsEvent {
+                physics_event: Some(vec![PhysicsEvent {
                     event_no: self.next_event_number,
                     run_no,
-                    data_version_string: vec![],
-                    ccdb_context: vec![],
-                    reaction: vec![Reaction {
+                    data_version_string: None,
+                    ccdb_context: None,
+                    reaction: Some(vec![Reaction {
                         type_: 0,
                         weight: event.weight() as f32,
                         beam: Some(Beam {
                             type_: self.beam.1.into(),
-                            momentum: momentum(event.p4(self.beam.0)),
+                            momentum: Some(momentum(event.p4(self.beam.0))),
                             polarization: None,
-                            properties: properties(self.beam.1),
+                            properties: Some(properties(self.beam.1)),
                         }),
                         target: Some(Target {
                             type_: self.target.1.into(),
-                            momentum: momentum(event.p4(self.target.0)),
+                            momentum: Some(momentum(event.p4(self.target.0))),
                             polarization: None,
-                            properties: properties(self.target.1),
+                            properties: Some(properties(self.target.1)),
                         }),
-                        vertex: vec![Vertex {
-                            product: products,
-                            origin: Origin {
+                        vertex: Some(vec![Vertex {
+                            product: Some(products),
+                            origin: Some(Origin {
                                 t: 0.0,
                                 vx: self.config.vertex.x as f32,
                                 vy: self.config.vertex.y as f32,
                                 vz: self.config.vertex.z as f32,
-                            },
-                        }],
+                            }),
+                        }]),
                         random: Some(Random {
                             seed1: self.rng.i32(0..),
                             seed2: self.rng.i32(0..),
                             seed3: self.rng.i32(0..),
                             seed4: self.rng.i32(0..),
                         }),
-                        user_data: vec![],
-                    }],
+                        user_data: None,
+                    }]),
                     hit_view: None,
                     recon_view: None,
-                }],
+                }]),
             };
             record.write_hddm(&mut writing.writer).map_err(sink_error)?;
             self.next_event_number = self.next_event_number.checked_add(1).ok_or_else(|| {

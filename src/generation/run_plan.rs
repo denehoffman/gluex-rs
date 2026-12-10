@@ -457,11 +457,16 @@ mod tests {
             let mut reader = open(&output.path).unwrap();
             for index in 1..=count {
                 let record = reader.read_record::<Hddm>().unwrap().unwrap();
-                let event = &record.physics_event[0];
+                let event = &record.physics_event.as_ref().unwrap()[0];
                 assert_eq!(RunNumber::from(event.run_no), run);
                 assert_eq!(usize::try_from(event.event_no).unwrap(), index);
-                let beam = event.reaction[0].beam.as_ref().unwrap();
-                assert!(allowed_energies.contains(&beam.momentum.e));
+                let reaction = &event.reaction.as_ref().unwrap()[0];
+                let beam = reaction.beam.as_ref().unwrap();
+                assert!(allowed_energies.contains(&beam.momentum.as_ref().unwrap().e));
+                let vertex = &reaction.vertex.as_ref().unwrap()[0];
+                assert!(vertex.origin.is_some());
+                assert_eq!(vertex.product.as_ref().unwrap().len(), 2);
+                assert!(event.ccdb_context.is_none());
             }
             assert!(reader.read_record::<Hddm>().unwrap().is_none());
         }
