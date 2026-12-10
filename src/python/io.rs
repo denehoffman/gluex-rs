@@ -13,6 +13,7 @@ pub(crate) mod io {
     use super::super::mc_link::{MCMatch, read_linked_mc};
 
     use std::{
+        collections::HashSet,
         path::PathBuf,
         sync::{Arc, Mutex},
     };
@@ -41,7 +42,7 @@ pub(crate) mod io {
     pub(crate) struct DatasetResult(pub(crate) Py<PyAny>);
     pub(crate) struct WriteResult(Py<PyAny>);
     struct FormatSinkResult(Py<PyAny>);
-    struct FormatSpecResult(Py<PyAny>);
+    pub(crate) struct FormatSpecResult(Py<PyAny>);
     pub(crate) struct DatasetInput(pub(crate) Py<PyAny>);
     pub(crate) struct ExecutionInput(pub(crate) Py<PyAny>);
 
@@ -111,16 +112,29 @@ pub(crate) mod io {
         PyRuntimeError::new_err(error.to_string())
     }
 
-    fn labels(particles: usize, names: Option<Vec<String>>) -> PyResult<Vec<String>> {
-        let names =
-            names.unwrap_or_else(|| (1..=particles).map(|i| format!("final_{i}")).collect());
-        if names.len() != particles
+    fn labels(particles: Option<usize>, names: Option<Vec<String>>) -> PyResult<Vec<String>> {
+        let names = match (particles, names) {
+            (None, None) => {
+                return Err(PyValueError::new_err(
+                    "supply particles or final_state_names",
+                ));
+            }
+            (Some(particles), None) => (1..=particles).map(|i| format!("final_{i}")).collect(),
+            (_, Some(names)) => names,
+        };
+        if particles.is_some_and(|particles| particles != names.len()) {
+            return Err(PyValueError::new_err(
+                "particles must match the length of final_state_names",
+            ));
+        }
+        if names.is_empty()
             || names
                 .iter()
-                .any(|name| name.is_empty() || name == "beam" || name == "target")
+                .any(|name| name.trim().is_empty() || name == "beam" || name == "target")
+            || names.iter().collect::<HashSet<_>>().len() != names.len()
         {
             return Err(PyValueError::new_err(
-                "final_state_names must contain exactly `particles` nonempty names, excluding beam and target",
+                "final_state_names must contain one or more distinct nonempty names, excluding beam and target",
             ));
         }
         Ok(names)
@@ -631,19 +645,13 @@ pub(crate) mod io {
         .map(WriteResult)
     }
 
-    fn fsroot_config(
-        particles: usize,
-        final_state_names: Option<Vec<String>>,
-        tree: &str,
-        prefix: &str,
-        weight_branch: &str,
-    ) -> PyResult<Sink> {
-        Ok(Sink::FsRoot {
-            names: labels(particles, final_state_names)?,
+    fn fsroot_config(names: Vec<String>, tree: &str, prefix: &str, weight_branch: &str) -> Sink {
+        Sink::FsRoot {
+            names,
             tree: tree.into(),
             prefix: prefix.into(),
             weight_branch: weight_branch.into(),
-        })
+        }
     }
 
     fn fsroot_source_config(
@@ -661,7 +669,7 @@ pub(crate) mod io {
     }
 
     fn pawian_config(
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         weights: bool,
         polarization: bool,
@@ -697,10 +705,10 @@ pub(crate) mod io {
     ///
     /// Writing requires the optional `root-io` extra.
     #[pyfunction]
-    #[pyo3(signature = (*, particles, final_state_names=None, tree="kin", pol_in_beam=false))]
-    fn amptools_format(
+    #[pyo3(signature = (*, particles=None, final_state_names=None, tree="kin", pol_in_beam=false))]
+    pub(crate) fn amptools_format(
         py: Python<'_>,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         pol_in_beam: bool,
@@ -721,10 +729,10 @@ pub(crate) mod io {
 
     /// FSRoot reader and writer specification for laddu datasets.
     #[pyfunction]
-    #[pyo3(signature = (*, particles, final_state_names=None, tree="nt", prefix="", weight_branch="weight"))]
+    #[pyo3(signature = (*, particles=None, final_state_names=None, tree="nt", prefix="", weight_branch="weight"))]
     fn fsroot_format(
         py: Python<'_>,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
@@ -741,23 +749,17 @@ pub(crate) mod io {
                 prefix,
                 weight_branch,
             )),
-            Some(fsroot_config(
-                particles,
-                Some(names),
-                tree,
-                prefix,
-                weight_branch,
-            )?),
+            Some(fsroot_config(names, tree, prefix, weight_branch)),
         )
         .map(FormatSpecResult)
     }
 
     /// Pawian reader and writer specification for laddu datasets.
     #[pyfunction]
-    #[pyo3(signature = (*, particles, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV"))]
+    #[pyo3(signature = (*, particles=None, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV"))]
     fn pawian_format(
         py: Python<'_>,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         weights: bool,
         polarization: bool,
@@ -791,11 +793,11 @@ pub(crate) mod io {
 
     /// Configure an FSRoot sink for laddu.Dataset.write_to.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles, final_state_names=None, tree="nt", prefix="", weight_branch="weight", output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (path, *, particles=None, final_state_names=None, tree="nt", prefix="", weight_branch="weight", output="auto", chunk_size=None, execution=None))]
     fn fsroot_sink(
         py: Python<'_>,
         path: PathBuf,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
@@ -807,7 +809,12 @@ pub(crate) mod io {
         format_sink(
             py,
             path,
-            fsroot_config(particles, final_state_names, tree, prefix, weight_branch)?,
+            fsroot_config(
+                labels(particles, final_state_names)?,
+                tree,
+                prefix,
+                weight_branch,
+            ),
             "fsroot",
             "root",
             output,
@@ -819,11 +826,11 @@ pub(crate) mod io {
 
     /// Configure a Pawian sink for laddu.Dataset.write_to.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (path, *, particles=None, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", output="auto", chunk_size=None, execution=None))]
     fn pawian_sink(
         py: Python<'_>,
         path: PathBuf,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         weights: bool,
         polarization: bool,
@@ -855,11 +862,11 @@ pub(crate) mod io {
 
     /// Read an AmpTools kin tree into a laddu dataset.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles, final_state_names=None, tree="kin", pol_in_beam=false, cache="fastest", execution=None))]
+    #[pyo3(signature = (path, *, particles=None, final_state_names=None, tree="kin", pol_in_beam=false, cache="fastest", execution=None))]
     fn read_amptools(
         py: Python<'_>,
         path: PathBuf,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         pol_in_beam: bool,
@@ -885,11 +892,11 @@ pub(crate) mod io {
 
     /// Read an FSRoot nt tree into a laddu dataset.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles, final_state_names=None, tree="nt", prefix="", weight_branch="weight", cache="fastest", execution=None))]
+    #[pyo3(signature = (path, *, particles=None, final_state_names=None, tree="nt", prefix="", weight_branch="weight", cache="fastest", execution=None))]
     fn read_fsroot(
         py: Python<'_>,
         path: PathBuf,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
@@ -917,11 +924,11 @@ pub(crate) mod io {
 
     /// Read Pawian text events into a laddu dataset.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", cache="fastest", execution=None))]
+    #[pyo3(signature = (path, *, particles=None, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", cache="fastest", execution=None))]
     fn read_pawian(
         py: Python<'_>,
         path: PathBuf,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         weights: bool,
         polarization: bool,
@@ -954,12 +961,12 @@ pub(crate) mod io {
     /// By default the beam four-vector is preserved. Set `pol_in_beam=True` to
     /// store linear polarization from the dataset in the transverse beam branches.
     #[pyfunction]
-    #[pyo3(signature = (dataset, path, *, particles, final_state_names=None, tree="kin", pol_in_beam=false, output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (dataset, path, *, particles=None, final_state_names=None, tree="kin", pol_in_beam=false, output="auto", chunk_size=None, execution=None))]
     fn write_amptools(
         py: Python<'_>,
         dataset: DatasetInput,
         path: PathBuf,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         pol_in_beam: bool,
@@ -988,12 +995,12 @@ pub(crate) mod io {
 
     /// Write a laddu dataset to an FSRoot tree.
     #[pyfunction]
-    #[pyo3(signature = (dataset, path, *, particles, final_state_names=None, tree="nt", prefix="", weight_branch="weight", output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (dataset, path, *, particles=None, final_state_names=None, tree="nt", prefix="", weight_branch="weight", output="auto", chunk_size=None, execution=None))]
     fn write_fsroot(
         py: Python<'_>,
         dataset: DatasetInput,
         path: PathBuf,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
@@ -1006,7 +1013,12 @@ pub(crate) mod io {
             py,
             dataset.0.bind(py),
             path,
-            fsroot_config(particles, final_state_names, tree, prefix, weight_branch)?,
+            fsroot_config(
+                labels(particles, final_state_names)?,
+                tree,
+                prefix,
+                weight_branch,
+            ),
             "fsroot",
             "root",
             output,
@@ -1018,12 +1030,12 @@ pub(crate) mod io {
 
     /// Write a laddu dataset in Pawian's default text layout.
     #[pyfunction]
-    #[pyo3(signature = (dataset, path, *, particles, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (dataset, path, *, particles=None, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", output="auto", chunk_size=None, execution=None))]
     fn write_pawian(
         py: Python<'_>,
         dataset: DatasetInput,
         path: PathBuf,
-        particles: usize,
+        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         weights: bool,
         polarization: bool,

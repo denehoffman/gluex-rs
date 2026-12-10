@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from math import inf, isfinite
-from typing import Any
+from typing import Any, Literal
 
 import gluex
 import laddu as ld
@@ -22,6 +22,8 @@ WAVES = tuple(
 MAGNITUDE_CUTOFF = 0.05
 STRENGTHS = (0.0, 10.0, 40.0, 160.0, 640.0)
 EXECUTION = ld.Execution("cpu", threads=1, mpi=False)
+Criterion = Literal["validation", "aic", "bic"]
+HAS_INFORMATION_CRITERIA = all(hasattr(ld.FitResult, name) for name in ("aic", "bic"))
 
 
 def generation_channel() -> ld.Channel:
@@ -72,21 +74,12 @@ def fit(likelihood: ld.Likelihood, seed: int) -> ld.FitResult:
     return min(fits, key=lambda result: (not result.converged, result.objective))
 
 
-def run(
-    seed: int, *, sample_scale: int = 1, magnitude_cutoff: float = MAGNITUDE_CUTOFF,
-) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-
-    def report(stage: str, **fields: object) -> None:
-        records.append({"stage": stage, **fields})
-
-    channel = generation_channel()
+def make_samples(
+    channel: ld.Channel, seed: int, sample_scale: int, truth_parameters: dict[str, float],
+) -> tuple[ld.Dataset, ld.Dataset, ld.Dataset, ld.Dataset]:
     generator = ld.Generator(channel)
     accepted_mc, _ = generator.weighted(8_000 * sample_scale, seed=seed, execution=EXECUTION)
     truth = photoproduction(channel, (REFERENCE, SIGNAL))
-    truth_parameters = {f"{SIGNAL.label}_magnitude": 0.45, f"{SIGNAL.label}_phase": 0.8}
-
-    # Independent pseudo-data samples, with one row per generated physical event.
     training, validation, test = (
         generator.unweighted(
             size * sample_scale, truth, parameters=truth_parameters, execution=EXECUTION,
@@ -94,6 +87,24 @@ def run(
         )[0]
         for offset, size in enumerate((1_200, 800, 800), start=1)
     )
+    return training, validation, test, accepted_mc
+
+
+def run(
+    seed: int, *, sample_scale: int = 1, magnitude_cutoff: float = MAGNITUDE_CUTOFF,
+    criterion: Criterion = "validation",
+) -> list[dict[str, Any]]:
+    if criterion != "validation" and not HAS_INFORMATION_CRITERIA:
+        msg = "AIC and BIC require a laddu build with FitResult.aic and FitResult.bic"
+        raise RuntimeError(msg)
+    records: list[dict[str, Any]] = []
+
+    def report(stage: str, **fields: object) -> None:
+        records.append({"stage": stage, **fields})
+
+    channel = generation_channel()
+    truth_parameters = {f"{SIGNAL.label}_magnitude": 0.45, f"{SIGNAL.label}_phase": 0.8}
+    training, validation, test, accepted_mc = make_samples(channel, seed, sample_scale, truth_parameters)
     fit_seed = seed + 4
     report(
         "samples", seed=seed, fit_seed=fit_seed, training=len(training),
@@ -135,8 +146,7 @@ def run(
             if result.converged and isfinite(result.objective):
                 supports.setdefault(labels, active)
 
-    best_validation_nll = inf
-    best = None
+    best_score, best = inf, None
     for labels, waves in supports.items():
         candidate = photoproduction(channel, waves)
         training_likelihood = ld.Likelihood(
@@ -147,31 +157,39 @@ def run(
         converged = refit is None or refit.converged
         parameters = {} if refit is None else refit.named_parameters
         training_nll = training_likelihood.nll(parameters) if converged else None
-        validation_nll = None
+        validation_nll = aic = bic = None
         if training_nll is not None and isfinite(training_nll):
             validation_likelihood = ld.Likelihood(
                 [ld.NLL(candidate, data=validation, accepted_mc=accepted_mc)], execution=EXECUTION,
             )
             validation_nll = validation_likelihood.nll(parameters)
-            if validation_nll < best_validation_nll:
-                best_validation_nll = validation_nll
-                best = (labels, candidate, parameters)
+            if HAS_INFORMATION_CRITERIA:
+                # The fixed model has no complexity penalty and needs no optimizer.
+                aic, bic = (
+                    (training_nll, training_nll)
+                    if refit is None else (getattr(refit, "aic", None), getattr(refit, "bic", None))
+                )
+            score = {"validation": validation_nll, "aic": aic, "bic": bic}[criterion]
+            if score is not None and isfinite(score) and score < best_score:
+                best_score = score
+                best = (labels, candidate, parameters, validation_nll, aic, bic)
         report(
             "refit", active_waves=labels, seed=fit_seed, converged=converged,
             outcome="fixed" if refit is None else refit.outcome,
-            training_nll=training_nll, validation_nll=validation_nll,
+            training_nll=training_nll, validation_nll=validation_nll, aic=aic, bic=bic,
         )
 
     if best is None:
-        msg = "no unpenalized refit produced a usable validation score"
+        msg = f"no unpenalized refit produced a usable {criterion} score"
         raise RuntimeError(msg)
-    labels, candidate, parameters = best
+    labels, candidate, parameters, validation_nll, aic, bic = best
     test_likelihood = ld.Likelihood(
         [ld.NLL(candidate, data=test, accepted_mc=accepted_mc)], execution=EXECUTION,
     )
     report(
         "selected", active_waves=labels, parameters=parameters,
-        validation_nll=best_validation_nll, test_nll=test_likelihood.nll(parameters),
+        criterion=criterion, validation_nll=validation_nll, aic=aic, bic=bic,
+        test_nll=test_likelihood.nll(parameters),
     )
     return records
 
@@ -207,20 +225,22 @@ def print_report(records: list[dict[str, Any]]) -> None:
                 f"  {row['outcome']:<11} {waves}"
             )
 
-    print("\n2. Unpenalized refits (* lowest validation Q)")
-    print(f"  {'Train Q':>12} {'Validation Q':>13} {'Delta Q':>11}  {'Fit status':<11} Waves")
+    criterion = selected["criterion"]
+    score_key = "validation_nll" if criterion == "validation" else criterion
+    score_name = "validation Q" if criterion == "validation" else criterion.upper()
+    print(f"\n2. Unpenalized refits (* lowest {score_name})")
+    print(f"  {'Train Q':>12} {'Validation Q':>13} {'AIC':>12} {'BIC':>12}  {'Fit status':<11} Waves")
     refits = sorted(
         (row for row in records if row["stage"] == "refit"),
-        key=lambda row: row["validation_nll"] if row["validation_nll"] is not None else inf,
+        key=lambda row: row[score_key] if row[score_key] is not None else inf,
     )
     for row in refits:
         score = row["validation_nll"]
-        delta = f"{score - selected['validation_nll']:.4g}" if score is not None else "-"
         mark = "*" if row["active_waves"] == selected["active_waves"] else " "
         waves = ", ".join(row["active_waves"])
         print(
             f"{mark} {format_score(row['training_nll']):>12} {format_score(score):>13}"
-            f" {delta:>11}  {row['outcome']:<11} {waves}"
+            f" {format_score(row['aic']):>12} {format_score(row['bic']):>12}  {row['outcome']:<11} {waves}"
         )
 
     print(f"\n3. Selected fit on held-out test events (Q = {selected['test_nll']:.4f})")
@@ -239,6 +259,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=73, help="base random seed")
     parser.add_argument("--sample-scale", type=int, default=1, help="multiply data and MC event counts")
+    parser.add_argument("--criterion", choices=("validation", "aic", "bic"), default="validation")
     parser.add_argument(
         "--magnitude-cutoff", type=float, default=MAGNITUDE_CUTOFF,
         help="minimum relative magnitude for proposing a wave (default: %(default)g)",
@@ -251,7 +272,12 @@ def main() -> None:
         parser.error("--sample-scale must be a positive integer")
     if not isfinite(args.magnitude_cutoff) or args.magnitude_cutoff < 0:
         parser.error("--magnitude-cutoff must be finite and nonnegative")
-    records = run(args.seed, sample_scale=args.sample_scale, magnitude_cutoff=args.magnitude_cutoff)
+    if args.criterion != "validation" and not HAS_INFORMATION_CRITERIA:
+        parser.error("--criterion aic/bic requires a laddu build with FitResult.aic and FitResult.bic")
+    records = run(
+        args.seed, sample_scale=args.sample_scale, magnitude_cutoff=args.magnitude_cutoff,
+        criterion=args.criterion,
+    )
     if args.json:
         for record in records:
             print(json.dumps(record, allow_nan=False))

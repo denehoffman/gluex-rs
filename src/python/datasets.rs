@@ -40,14 +40,26 @@ pub(crate) mod datasets {
         /// Return merged data paths in run order. Omit runs to discover the available files.
         #[pyo3(signature = (*, stem, runs=None))]
         fn data(&self, stem: &str, runs: Option<Vec<RunNumber>>) -> PyResult<Vec<PathBuf>> {
+            self.0.data(stem, runs.as_deref()).map_err(path_error)
+        }
+
+        /// Return accepted MC paths from the per-run flat_MC layout.
+        #[pyo3(signature = (*, stem, tag, runs=None))]
+        fn accepted_mc(
+            &self,
+            stem: &str,
+            tag: &str,
+            runs: Option<Vec<RunNumber>>,
+        ) -> PyResult<Vec<PathBuf>> {
             self.0
-                .data(stem, runs.as_deref())
-                .map_err(|error| match &error {
-                    DatasetPathError::Access { source, .. } => {
-                        io::Error::new(source.kind(), error).into()
-                    }
-                    _ => PyValueError::new_err(error.to_string()),
-                })
+                .accepted_mc(stem, tag, runs.as_deref())
+                .map_err(path_error)
+        }
+
+        /// Return thrown MC paths from the per-run flat_MC layout.
+        #[pyo3(signature = (*, tag, runs=None))]
+        fn thrown_mc(&self, tag: &str, runs: Option<Vec<RunNumber>>) -> PyResult<Vec<PathBuf>> {
+            self.0.thrown_mc(tag, runs.as_deref()).map_err(path_error)
         }
 
         fn __repr__(&self) -> String {
@@ -57,6 +69,13 @@ pub(crate) mod datasets {
                 self.0.period().data_name(),
                 self.0.version(),
             )
+        }
+    }
+
+    fn path_error(error: DatasetPathError) -> PyErr {
+        match &error {
+            DatasetPathError::Access { source, .. } => io::Error::new(source.kind(), error).into(),
+            _ => PyValueError::new_err(error.to_string()),
         }
     }
 }

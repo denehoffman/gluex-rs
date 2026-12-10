@@ -1,6 +1,6 @@
 # Polarized partial-wave models
 
-`gluex.pwa.two_pseudoscalar_photoproduction()` builds a native laddu model for mass-binned
+`gluex.pwa.two_pseudoscalar_photoproduction()` builds a native laddu model for
 photoproduction of two pseudoscalars. Declare the waves and pass the
 ordered daughter slots and recoil from the channel.
 
@@ -53,6 +53,31 @@ magnitude and phase parameters named after the wave tag.
 For an extended fit, pass a positive real `intensity_scale=` expression.
 It multiplies the complete intensity once. Use a positive parameterization
 or fit bounds when the scale varies.
+
+## Mass-dependent amplitudes
+
+Supply a scalar laddu amplitude expression per wave in `dynamics=`. The
+expression can be complex and can depend on event kinematics and fit
+parameters. It multiplies the wave coefficient before the coherent sum,
+so its phase affects interference. Waves without an entry have unit
+dynamics. The same builder can be used for binned and unbinned fits.
+
+```python
+# This dataset has explicit p4 columns for the two reconstructed kaons.
+mass = (ld.Vec4.event("k_short_1") + ld.Vec4.event("k_short_2")).mass()
+pole = 1.27 * 0.18
+dynamics = pole / (1.27**2 - mass**2 - ld.complex(0.0, pole))
+model = gluex.pwa.two_pseudoscalar_photoproduction(
+    reaction.to_laddu(),
+    daughters=("k_short_1", "k_short_2"),
+    recoil="proton",
+    waves=[s, d],
+    dynamics={d: dynamics},
+)
+```
+
+Choose line shapes and fix any redundant scales or phases in their
+parameterization. Each wave retains its usual projection label.
 
 For a shape-only example that scans lasso and ridge penalties and validates an
 unpenalized refit, see [Select waves with regularization](regularization.md).

@@ -6,10 +6,12 @@ from . import generation as generation
 from . import io as io
 from . import lumi as lumi
 from . import moments as moments
+from . import pawian as pawian
 from . import pdg as pdg
 from . import plotting as plotting
 from . import pwa as pwa
 from . import rcdb as rcdb
+from . import rucio as rucio
 from . import selection as selection
 from . import systematics as systematics
 from .gluex import *  # noqa: F403

@@ -13,6 +13,7 @@ pub(crate) mod amptools {
     use crate::amptools::{
         AmpToolsConfig, Amplitude, CoherentSum, Directive, Factor, Reaction, SourceLocation,
     };
+    use crate::python::io::io::{FormatSpecResult, amptools_format};
     use crate::python::laddu_types::{LadduOutput, from_json, value_error};
 
     struct Models<'py>(Bound<'py, PyAny>);
@@ -29,6 +30,29 @@ pub(crate) mod amptools {
 
         fn into_pyobject(self, _py: Python<'py>) -> PyResult<Self::Output> {
             Ok(self.0)
+        }
+    }
+
+    #[pymethods]
+    impl Reaction {
+        /// Event format in this reaction's declared particle order (beam first in the config).
+        ///
+        /// With the default column names, the resulting dataset can be used directly with
+        /// a model returned by AmpToolsConfig.to_laddu.
+        #[pyo3(signature = (*, tree="kin", pol_in_beam=false))]
+        fn event_format(
+            &self,
+            py: Python<'_>,
+            tree: &str,
+            pol_in_beam: bool,
+        ) -> PyResult<FormatSpecResult> {
+            amptools_format(
+                py,
+                Some(self.particles.len().saturating_sub(1)),
+                None,
+                tree,
+                pol_in_beam,
+            )
         }
     }
 

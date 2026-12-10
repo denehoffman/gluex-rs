@@ -164,6 +164,12 @@ impl PyRunPeriod {
         self.0.short_name()
     }
 
+    /// Run-period directory name used by GlueX productions.
+    #[getter]
+    fn data_name(&self) -> &str {
+        self.0.data_name()
+    }
+
     fn contains(&self, run: RunNumber) -> bool {
         self.0.contains(run)
     }
