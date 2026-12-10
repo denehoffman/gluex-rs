@@ -2325,7 +2325,9 @@ impl From<&Particle> for hddm::Particle {
 impl From<hddm::Particle> for Particle {
     fn from(value: hddm::Particle) -> Self {
         match value {
-            hddm::Particle::UnknownParticle => Particle::UnknownParticle,
+            hddm::Particle::UnknownParticle | hddm::Particle::UnknownCode(_) => {
+                Particle::UnknownParticle
+            }
             hddm::Particle::Gamma => Particle::Gamma,
             hddm::Particle::Positron => Particle::Positron,
             hddm::Particle::Electron => Particle::Electron,

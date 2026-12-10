@@ -28,7 +28,10 @@ fn beam_energies(run_number: RunNumber, output: &GeneratedRun) -> ExampleResult<
     let mut reader = hddm_s::open(&output.path)?;
     let mut energies = Vec::new();
     while let Some(record) = reader.read_record::<hddm_s::Hddm>()? {
-        for event in record.physics_event {
+        for event in record
+            .physics_event
+            .ok_or("HDDM record has no physics events")?
+        {
             if RunNumber::from(event.run_no) != run_number {
                 return Err(format!(
                     "unexpected run number {} in {}",
@@ -39,10 +42,12 @@ fn beam_energies(run_number: RunNumber, output: &GeneratedRun) -> ExampleResult<
             }
             let beam = event
                 .reaction
-                .first()
+                .as_deref()
+                .and_then(|reactions| reactions.first())
                 .and_then(|reaction| reaction.beam.as_ref())
                 .ok_or("HDDM event has no beam")?;
-            energies.push(f64::from(beam.momentum.e));
+            let momentum = beam.momentum.as_ref().ok_or("HDDM beam has no momentum")?;
+            energies.push(f64::from(momentum.e));
         }
     }
     if energies.len() != output.report.produced {

@@ -2,6 +2,9 @@
 
 Generation consumes a versioned JSON manifest, validates it against the shipped schema, compiles the requested channel, and writes HDDM transactionally.
 
+The writer uses the Hall D simulation schema and bindings generated with
+hddm-rs 0.3. It writes the plain HDDM stream for use with simulation tools.
+
 ## Inspect and validate the format
 
 ```console
