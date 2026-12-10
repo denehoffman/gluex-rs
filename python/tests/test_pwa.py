@@ -117,6 +117,31 @@ def test_independent_reflectivities_and_overall_normalization() -> None:
     )
 
 
+def test_mass_dependent_dynamics_preserve_coherent_wave_interference() -> None:
+    channel = gluex.channels.Reaction('1_14__16_16_14').to_laddu()
+    s, d = wave(0, 0), wave(2, 2)
+    parent_p4 = np.array(KAON_1) + KAON_2
+    mass = np.sqrt(parent_p4[0] ** 2 - parent_p4[1:] @ parent_p4[1:])
+    mass_expr = (ld.Vec4.event(DAUGHTERS[0]) + ld.Vec4.event(DAUGHTERS[1])).mass()
+    dynamics = gluex.pwa.two_pseudoscalar_photoproduction(
+        channel, daughters=DAUGHTERS, recoil='proton', waves=[s, d], reference=s,
+        dynamics={d: ld.complex(0, mass_expr)},
+    )
+    flat = gluex.pwa.two_pseudoscalar_photoproduction(
+        channel, daughters=DAUGHTERS, recoil='proton', waves=[s, d], reference=s,
+    )
+    np.testing.assert_allclose(
+        dynamics.evaluate(sample(), parameters={'D+2+_magnitude': 0.3, 'D+2+_phase': -0.5}, real=True),
+        flat.evaluate(sample(), parameters={'D+2+_magnitude': 0.3 * mass, 'D+2+_phase': np.pi / 2 - 0.5}, real=True),
+        rtol=1e-11,
+    )
+    with pytest.raises(ValueError, match='requires that wave in the model'):
+        gluex.pwa.two_pseudoscalar_photoproduction(
+            channel, daughters=DAUGHTERS, recoil='proton', waves=[s, d],
+            dynamics={wave(2, 0): mass_expr},
+        )
+
+
 def test_wave_and_channel_validation() -> None:
     with pytest.raises(ValueError, match='integer m'):
         gluex.pwa.TwoPseudoscalarWave(l=ld.L(1), m=ld.M(0.5), reflectivity=ld.Parity.POSITIVE)

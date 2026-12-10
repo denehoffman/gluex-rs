@@ -76,7 +76,7 @@ def test_fsroot_dataset_round_trip(tmp_path, particles):
     path = tmp_path / "events.root"
     names = ["proton", "meson"][:particles]
     result = gluex.io.write_fsroot(
-        sample_dataset(), path, particles=particles, final_state_names=names,
+        sample_dataset(), path, final_state_names=names,
         prefix="kin_", weight_branch="evt_weight",
     )
     assert isinstance(result, laddu.io.WriteResult)
@@ -90,7 +90,7 @@ def test_fsroot_dataset_round_trip(tmp_path, particles):
         expected_branches.add("evt_weight")
         assert set(tree.keys()) == expected_branches
     data = gluex.io.read_fsroot(
-        path, particles=particles, final_state_names=names,
+        path, final_state_names=names,
         prefix="kin_", weight_branch="evt_weight",
     )
     assert data.p4_names() == ["beam", "target", *names]
@@ -126,7 +126,7 @@ def test_amptools_writer_native_layout_and_order(tmp_path):
         weights=np.array([1.25, -0.5]),
     )
     result = gluex.io.write_amptools(
-        data, path, particles=2, final_state_names=["meson", "proton"], chunk_size=1,
+        data, path, final_state_names=["meson", "proton"], chunk_size=1,
     )
     assert result.paths == [path]
     assert result.events == 2
@@ -159,6 +159,15 @@ def test_amptools_writer_native_layout_and_order(tmp_path):
         np.testing.assert_array_equal(batch.p4s["final_1"], meson)
         np.testing.assert_array_equal(batch.p4s["final_2"], proton)
         np.testing.assert_array_equal(batch.weights, [1.25, -0.5])
+
+
+def test_io_rejects_ambiguous_final_state() -> None:
+    with pytest.raises(ValueError, match="supply particles or final_state_names"):
+        gluex.io.fsroot_format()
+    with pytest.raises(ValueError, match="distinct nonempty names"):
+        gluex.io.amptools_format(final_state_names=["proton", "proton"])
+    with pytest.raises(ValueError, match="match the length"):
+        gluex.io.amptools_format(particles=3, final_state_names=["proton"])
 
 
 def test_amptools_conversion_preserves_polarization(tmp_path):

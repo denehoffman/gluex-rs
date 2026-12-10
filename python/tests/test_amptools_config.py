@@ -40,6 +40,21 @@ def unit(vector):
     return vector / np.linalg.norm(vector)
 
 
+def test_config_reaction_event_format_round_trips_in_model_order(tmp_path: Path) -> None:
+    config = AmpToolsConfig(config_file(tmp_path, 'reaction pippim beam proton pi+ pi-\n'))
+    event_format = config.reactions[0].event_format(tree='events', pol_in_beam=True)
+    events = dataset([(FIRST, SECOND)], [1.2])
+    path = tmp_path / 'events.root'
+    assert event_format.write(events, path).events == 1
+    restored = event_format.read(path)
+    assert restored.p4_names() == ['beam', 'target', 'final_1', 'final_2', 'final_3']
+    with restored.batches() as batches:
+        batch = next(iter(batches))
+        np.testing.assert_allclose(batch.p4s['final_2'], [FIRST], rtol=1e-6)
+        np.testing.assert_allclose(batch.p4s['final_3'], [SECOND], rtol=1e-6)
+        np.testing.assert_allclose(batch.scalars['polarization_fraction'], [0.4], rtol=1e-6)
+
+
 def boost_to_rest(vector, parent):
     velocity = parent[1:] / parent[0]
     gamma = 1 / np.sqrt(1 - velocity @ velocity)

@@ -1,6 +1,10 @@
 //! Partial-wave models for `GlueX` photoproduction.
 
-use std::{collections::HashSet, f64::consts::PI};
+use std::{
+    collections::{HashMap, HashSet},
+    f64::consts::PI,
+    hash::BuildHasher,
+};
 
 use laddu::prelude::{
     Channel, CompileError, CompiledModel, Expr, ExprNode, ExprShape, InitialSpec, J, L,
@@ -145,6 +149,45 @@ pub(crate) fn two_pseudoscalar_intensity(
     waves: &[TwoPseudoscalarWave],
     options: &TwoPseudoscalarOptions,
 ) -> Result<Expr, PwaError> {
+    two_pseudoscalar_intensity_with_dynamics(
+        channel,
+        daughters,
+        recoil,
+        waves,
+        options,
+        &HashMap::new(),
+    )
+}
+
+/// Compile a polarized two-pseudoscalar model with optional per-wave scalar amplitudes.
+///
+/// Dynamics multiply the complex production coefficients before the coherent sums.
+///
+/// # Errors
+/// Returns an error for an invalid model or a non-scalar or unknown-wave dynamics expression.
+pub fn two_pseudoscalar_photoproduction_with_dynamics<S: BuildHasher>(
+    channel: &Channel,
+    daughters: &[impl AsRef<str>],
+    recoil: &str,
+    waves: &[TwoPseudoscalarWave],
+    options: &TwoPseudoscalarOptions,
+    dynamics: &HashMap<TwoPseudoscalarWave, Expr, S>,
+) -> Result<CompiledModel, PwaError> {
+    Ok(CompiledModel::from_expr(
+        &two_pseudoscalar_intensity_with_dynamics(
+            channel, daughters, recoil, waves, options, dynamics,
+        )?,
+    )?)
+}
+
+pub(crate) fn two_pseudoscalar_intensity_with_dynamics<S: BuildHasher>(
+    channel: &Channel,
+    daughters: &[impl AsRef<str>],
+    recoil: &str,
+    waves: &[TwoPseudoscalarWave],
+    options: &TwoPseudoscalarOptions,
+    dynamics: &HashMap<TwoPseudoscalarWave, Expr, S>,
+) -> Result<Expr, PwaError> {
     let daughters = daughter_pair(daughters)?;
     let identical = pseudoscalar_identity(channel, daughters[0])?
         == pseudoscalar_identity(channel, daughters[1])?;
@@ -154,6 +197,15 @@ pub(crate) fn two_pseudoscalar_intensity(
     }
     if identical && waves.iter().any(|wave| wave.l.value() % 2 != 0) {
         return Err(invalid("identical pseudoscalars require even l"));
+    }
+    for (wave, expr) in dynamics {
+        if !waves.contains(wave) {
+            return Err(invalid(format!(
+                "dynamics for {} requires that wave in the model",
+                wave.label()
+            )));
+        }
+        validate_scalar(expr, "wave dynamics", |_| true)?;
     }
     waves.sort_unstable_by_key(|wave| {
         (
@@ -207,7 +259,10 @@ pub(crate) fn two_pseudoscalar_intensity(
         let mut imaginary = Expr::from(0.0);
         sector_waves.try_for_each(|wave| {
             let label = wave.label();
-            let coefficient = coefficient(&label, wave == reference, wave == phase_reference);
+            let mut coefficient = coefficient(&label, wave == reference, wave == phase_reference);
+            if let Some(dynamics) = dynamics.get(&wave) {
+                coefficient *= dynamics;
+            }
             let rotated =
                 spherical_harmonic(wave.l, wave.m, &angles.costheta, &angles.phi)? * &rotation;
             real = &real + (&coefficient * real_weight * rotated.real()).tagged(label.clone());

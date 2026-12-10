@@ -1,10 +1,15 @@
 #[pyo3::pymodule(submodule)]
 pub(crate) mod pwa {
-    use laddu::prelude::{Channel, CompiledModel, L, M, Parity};
+    use std::collections::HashMap;
+
+    use laddu::prelude::{Channel, CompiledModel, Expr, L, M, Parity};
     use pyo3::prelude::*;
 
     use crate::{
-        pwa::{Frame, TwoPseudoscalarOptions, TwoPseudoscalarWave, two_pseudoscalar_intensity},
+        pwa::{
+            Frame, TwoPseudoscalarOptions, TwoPseudoscalarWave,
+            two_pseudoscalar_intensity_with_dynamics,
+        },
         python::laddu_types::{LadduInput, LadduOutput, Scalar, from_json, value_error},
     };
 
@@ -83,7 +88,8 @@ pub(crate) mod pwa {
     #[pyfunction]
     #[pyo3(signature = (
         channel, *, daughters, recoil, waves, beam="beam", frame=PyFrame::Helicity,
-        reference=None, polarization_magnitude=None, polarization_angle=None, intensity_scale=None
+        reference=None, polarization_magnitude=None, polarization_angle=None, intensity_scale=None,
+        dynamics=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn two_pseudoscalar_photoproduction(
@@ -98,6 +104,7 @@ pub(crate) mod pwa {
         polarization_magnitude: Option<Scalar>,
         polarization_angle: Option<Scalar>,
         intensity_scale: Option<Scalar>,
+        dynamics: Option<HashMap<PyTwoPseudoscalarWave, LadduInput<Expr>>>,
     ) -> PyResult<LadduOutput<CompiledModel>> {
         let defaults = TwoPseudoscalarOptions::default();
         let options = TwoPseudoscalarOptions {
@@ -111,9 +118,15 @@ pub(crate) mod pwa {
             intensity_scale: intensity_scale.map(|value| value.0),
         };
         let waves: Vec<_> = waves.into_iter().map(|wave| wave.0).collect();
-        let intensity =
-            two_pseudoscalar_intensity(&channel.0, &daughters, recoil, &waves, &options)
-                .map_err(value_error)?;
+        let dynamics: HashMap<_, _> = dynamics
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(wave, expr)| (wave.0, expr.0))
+            .collect();
+        let intensity = two_pseudoscalar_intensity_with_dynamics(
+            &channel.0, &daughters, recoil, &waves, &options, &dynamics,
+        )
+        .map_err(value_error)?;
         from_json(py, &intensity.to_graph())
     }
 }

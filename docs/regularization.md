@@ -25,6 +25,13 @@ The base seed generates the accepted MC. The next three seeds generate independe
 3. **Refit the candidate wave sets.** The example keeps the reference wave and every wave whose penalized magnitude meets the cutoff, which defaults to 0.05. Include the full model as a baseline. Rebuild each distinct candidate model and fit it on the training sample with the penalty removed. Dropping a wave this way removes both its magnitude and phase from the fit. A reference-only model is already fixed.
 4. **Choose by validation objective.** Evaluate the unpenalized refits on the same validation events and select the lowest valid score. Score that fitted model once on the separate test sample. The reported `*_nll` values use laddu's `−2 ln L` convention. Compare objectives within a shared sample and normalization convention.
 
+With a laddu build exposing `FitResult.aic` and `FitResult.bic`, the
+refit table and JSON also include both information criteria. The scores
+use the shared training sample and its unpenalized fit. Choose a criterion
+with `--criterion aic` or `--criterion bic`. The validation and test scores
+are still reported. Use the same observation set and likelihood convention
+when comparing fits. This toy uses one observed row per physical event.
+
 With the default seed, the scan proposes the injected two-wave model. The table also shows a three-wave refit with almost the same validation score and an extra `D+0+` whose refitted magnitude is zero. The script marks the smallest numerical validation score with `*`. Look at the score differences and the selected coefficients together to see what changed between the models. The strength grid and magnitude cutoff are choices for this toy.
 
 Guegan et al. discuss regularization as a way to select amplitudes in a Dalitz-plot analysis. [Model selection for amplitude analysis](https://arxiv.org/abs/1505.05133)

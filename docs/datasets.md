@@ -32,3 +32,39 @@ files returns an empty list when discovering files.
 Pass an individual result to `gluex.io.inspect_tree(paths[0])` or
 `gluex.io.read_analysis_tree(paths[0], schema=schema)`. The reader's `tree=`
 selects a TTree inside that file. [Tree I/O guide](format-io.md#gluex-analysis-trees)
+
+## Accepted and thrown simulation
+
+For productions using the per-run `flat_MC` layout, give the campaign tag
+and select the MC version when building the production.
+
+```python
+simulation = Production(root="/cache/halld", period=gluex.RunPeriod("2017-01"), version=2)
+accepted = simulation.accepted_mc(stem="tree_ksks__B4_M16", tag="phasespace", runs=[31057])
+thrown = simulation.thrown_mc(tag="phasespace", runs=[31057])
+```
+
+The accepted paths are under `flat_MC/ver02/trees/<stem>_<tag>/` and the thrown
+paths under `flat_MC/ver02/thrown/`. Supply the published tag exactly. Both
+methods discover matching files in run order when `runs=` is omitted. Use
+the same explicit run list to require coverage in both samples. Event-level
+matching remains a separate step through `gluex.io.read_linked_mc()`.
+[Linked MC guide](format-io.md#link-accepted-and-thrown-mc)
+
+## Rucio analysis inventory
+
+Use the published Rucio reaction directory name to construct a dataset DID.
+A configured JLab Rucio client can list the files in that dataset.
+
+```python
+from gluex.rucio import AnalysisDataset
+
+dataset = AnalysisDataset(period=gluex.RunPeriod("2019-11"), version=1, reaction="omegapi_prime")
+print(dataset.did)
+files = dataset.files(client)
+```
+
+The example DID is `ana:/RunPeriod-2019-11/analysis/ver01/omegapi_prime/merged`.
+`files` contains file DIDs, which retain their catalog names. Use your Rucio
+client or site tools to resolve replicas and stage the files.
+[GlueX Rucio namespace](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)

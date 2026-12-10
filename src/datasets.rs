@@ -1,4 +1,4 @@
-//! Paths for merged data from a `GlueX` analysis production.
+//! Paths for data and simulation from a `GlueX` production.
 
 use std::{
     collections::BTreeSet,
@@ -68,10 +68,47 @@ impl Production {
             .join(format!("ver{:02}", self.version))
             .join(stem)
             .join("merged");
-        runs.map_or_else(
-            || discover_paths(&directory, stem),
-            |runs| requested_paths(&directory, stem, runs),
+        find_paths(&directory, stem, runs)
+    }
+
+    /// List accepted MC produced in the per-run `flat_MC` layout.
+    ///
+    /// # Errors
+    /// Returns an error for invalid identifiers, an unavailable directory, or a missing run.
+    pub fn accepted_mc(
+        &self,
+        stem: &str,
+        tag: &str,
+        runs: Option<&[RunNumber]>,
+    ) -> Result<Vec<PathBuf>, DatasetPathError> {
+        validate_stem(stem)?;
+        validate_tag(tag)?;
+        let stem = format!("{stem}_{tag}");
+        find_paths(&self.mc_directory().join("trees").join(&stem), &stem, runs)
+    }
+
+    /// List thrown MC produced in the per-run `flat_MC` layout.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid tag, an unavailable directory, or a missing run.
+    pub fn thrown_mc(
+        &self,
+        tag: &str,
+        runs: Option<&[RunNumber]>,
+    ) -> Result<Vec<PathBuf>, DatasetPathError> {
+        validate_tag(tag)?;
+        find_paths(
+            &self.mc_directory().join("thrown"),
+            &format!("tree_thrown_{tag}"),
+            runs,
         )
+    }
+
+    fn mc_directory(&self) -> PathBuf {
+        self.root
+            .join(self.period.data_name())
+            .join("flat_MC")
+            .join(format!("ver{:02}", self.version))
     }
 }
 
@@ -81,6 +118,9 @@ pub enum DatasetPathError {
     /// The input does not identify a production dataset stem.
     #[error("invalid dataset stem {0:?}. Use the tree_ name without a directory or .root")]
     InvalidStem(String),
+    /// The MC campaign tag cannot identify a single path component.
+    #[error("invalid MC tag {0:?}. Use the campaign tag without a directory or .root")]
+    InvalidTag(String),
     /// The run number cannot be written in the six-digit filename format.
     #[error("run number {0} does not fit a six-digit dataset filename")]
     InvalidRun(RunNumber),
@@ -92,6 +132,28 @@ pub enum DatasetPathError {
         /// Filesystem error.
         source: io::Error,
     },
+}
+
+fn validate_tag(tag: &str) -> Result<(), DatasetPathError> {
+    if tag.trim().is_empty()
+        || matches!(tag, "." | "..")
+        || tag.contains(['/', '\\', '\0'])
+        || tag.to_ascii_lowercase().ends_with(".root")
+    {
+        return Err(DatasetPathError::InvalidTag(tag.to_owned()));
+    }
+    Ok(())
+}
+
+fn find_paths(
+    directory: &Path,
+    stem: &str,
+    runs: Option<&[RunNumber]>,
+) -> Result<Vec<PathBuf>, DatasetPathError> {
+    runs.map_or_else(
+        || discover_paths(directory, stem),
+        |runs| requested_paths(directory, stem, runs),
+    )
 }
 
 fn access_error(path: &Path, source: io::Error) -> DatasetPathError {

@@ -16,14 +16,17 @@ for reaction in config.reactions:
 
 models = config.to_laddu()
 model = config.to_laddu(reaction="EtaPi0")
+reaction = next(reaction for reaction in config.reactions if reaction.name == "EtaPi0")
+event_format = reaction.event_format(pol_in_beam=True)
+data = event_format.read("data.root")
 ```
 
 `to_laddu()` returns a dict of native laddu models in reaction declaration
 order. Pass `reaction=` for a single model. Models read `beam` at AmpTools index
 zero and `final_1`, `final_2`, and so on for particles in config order. Use
-`gluex.io.read_amptools(path, particles=len(reaction.particles) - 1)` with
-these column names. Pass `pol_in_beam=True` when polarization is encoded in
-the beam branches. [AmpTools event I/O](format-io.md)
+`reaction.event_format()` to read or write with those names and the particle
+count in the reaction declaration. Pass `pol_in_beam=True` when polarization
+is encoded in the beam branches. [AmpTools event I/O](format-io.md)
 
 Read data and MC separately and choose the corresponding laddu likelihood
 terms. The reader class, arguments, and `normintfile` are available for

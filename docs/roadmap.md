@@ -48,7 +48,13 @@ The local `K_S K_S` inventory gives three examples to test. The patterns below u
 | Accepted MC | `RunPeriod-YYYY-MM/flat_MC/ver##/trees/tree_<name>__<flags>_<tag>/tree_<name>__<flags>_<tag>_<run>.root` |
 | Generated MC | `RunPeriod-YYYY-MM/flat_MC/ver##/thrown/tree_thrown_<tag>_<run>.root` |
 
-Validate the MC layouts against another production before making defaults. Allow caller-supplied templates for other MC campaigns and site mirrors. GlueX’s Rucio namespace also documents merged files without a run suffix. Pairing accepted and generated files by run can help resolve paths. Event-level pairing needs verified identifiers from the samples. [`K_S K_S` input inventory](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/inputs/root-inputs.json), [GlueX run periods](https://halldweb.jlab.org/wiki/index.php/Run_Periods), [GlueX Rucio namespace](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)
+**Implemented MC and Rucio discovery.** `Production.accepted_mc()` and
+`Production.thrown_mc()` resolve the per-run `flat_MC` layout with an explicit
+campaign tag. Other layouts need independent production examples.
+`gluex.rucio.AnalysisDataset` constructs the published analysis DID and uses a
+configured client to list file DIDs, including catalogs with merged names
+without a run suffix. Replica resolution and staging remain open.
+[Dataset guide](datasets.md), [GlueX Rucio namespace](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)
 
 ### 3. Read Analysis Trees and Thrown Trees into laddu
 
@@ -98,7 +104,9 @@ acc, gen = gluex.io.read_linked_mc(
 
 **Approved standard fields.** Use one library-defined default set for Analysis Tree schemas generated from a reaction or suggested by inspection. Start with raw fit χ² and NDF, measured RF and beam timing and position, and target-center Z where available. Callers can inspect or change the set on the schema. The production ROOT format stores target-center Z in `TTree` user info under `MiscInfoMap`. [GlueX tree metadata](https://halldweb.jlab.org/wiki/index.php/Analysis_TTreeFormat#TTree_Format:_DReaction_Info)
 
-**Backend and packaging follow-up.** Register a private uproot `TMap` reader per file when reading user info. It decoded all six maps from run 31057 and recovered `Target__CenterZ = 65.124` cm. Validate the reader on a second native production. oxyroot 0.1.25 rejects the fixture's `TBranchObject`. The current froot checkout supports that branch class in newer files and rejects this fixture at the ROOT 6.32.04 file header. Evaluate froot as the native backend when it can read representative production files and their user-info maps. For an AmpTools writer, uproot supports a shared counter for grouped jagged arrays. Check the exact count leaf, branch types, and values by opening the result in AmpTools. Evaluate a mixed maturin layout with typed modules if the Python implementation grows. [ROOT TMap streamer](https://root.cern.ch/doc/master/TMap_8cxx_source.html#l00360), [uproot custom classes](https://uproot.readthedocs.io/en/stable/uproot.reading.open.html), [uproot TTree writer](https://uproot.readthedocs.io/en/latest/uproot.writing.writable.WritableTree.html), [maturin mixed projects](https://www.maturin.rs/project_layout.html)
+**Backend and packaging follow-up.** The private uproot `TMap` reader decoded all six maps from run 31057 and recovered `Target__CenterZ = 65.124` cm. Validate the reader on a second native production. oxyroot 0.1.25 rejects the fixture's `TBranchObject`. [ROOT TMap streamer](https://root.cern.ch/doc/master/TMap_8cxx_source.html#l00360), [uproot custom classes](https://uproot.readthedocs.io/en/stable/uproot.reading.open.html)
+
+**Native froot evaluation.** On froot `cfb5e65`, a ROOT 6.40.04 mixed AmpTools skim preserved the shared `Int_t` counter, `Float_t` arrays, scalars and weights on independent readback. A scalar FSRoot skim also passed. Run 31057 and the checked-in Analysis Tree, Thrown Tree, and native AmpTools fixtures were rejected at the file header. Probes past the header check encountered unsupported metadata versions in the older native Analysis Tree, native AmpTools, and FSRoot outputs. In a 6.40.04 test tree, `TMap` contents were unavailable and one split `TLorentzVector` clone layout failed to decode. A replacement needs the production container and branch layouts, the exact Analysis Tree user-info maps, and a native writer that declares independent scalars and counted branches together from descriptors. Compile checks confirmed that neither the file reader nor the path writer implements `Send`. A worker owning the froot handles could exchange owned batches with laddu's I/O traits.
 
 **Approved validation rules.** Missing required projection data raises an error with file and tree and, where applicable, entry and slot. Inspection reports unavailable optional standard fields, and a read omits such a field consistently across its inputs. Preserve stored fit diagnostics without applying a fit-quality cut during import. GlueX normally keeps converged fits, and its writer records `NDF_KinFit=0` if a combo without fit results is retained. A linked read requires one generated parent per accepted event and reports representative missing or ambiguous links as errors. Generated events without an accepted match stay in the thrown output. [GlueX ReactionFilter fit settings](https://halldweb.jlab.org/wiki/index.php/ReactionFilter#Kinematic_Fitter), [halld_recon combo writer](https://github.com/JeffersonLab/halld_recon/blob/master/src/libraries/ANALYSIS/DEventWriterROOT.cc#L2149-L2182)
 
@@ -106,7 +114,7 @@ Choose exact standard-field selection syntax alongside the first schema implemen
 
 ### 4. `gluex.pwa` model builders
 
-**Implemented mass-independent builder.** `gluex.pwa.two_pseudoscalar_photoproduction()` returns a native laddu model for polarized two-pseudoscalar photoproduction. It accepts the production daughters directly or through a single produced parent, supports both approved frames, and uses wave tags for projections. [PWA guide](pwa.md)
+**Implemented binned and mass-dependent models.** `gluex.pwa.two_pseudoscalar_photoproduction()` returns a native laddu model for polarized two-pseudoscalar photoproduction. It accepts the production daughters directly or through a single produced parent, supports both approved frames, and uses wave tags for projections. Optional `dynamics={wave: expression}` multiplies each wave's complex coefficient before interference. [PWA guide](pwa.md)
 
 The first implementation uses `γp → K_S K_S p` as the worked channel. A distinguishable pair such as `π⁰η` exercises different symmetry rules. Give future builders names that describe their production and decay scope.
 
@@ -116,7 +124,7 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 **Approved selection-rule ownership.** Use laddu's `SelectionRules` and `RuleSet` for wave discovery. An expanded scan without a known parent belongs in laddu. gluex-rs builds models from the selected production waves using GlueX conventions. Use the polarized `K_S K_S` analysis and comparison fixtures to check identical-particle exchange, wave labels, and intensity normalization. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/main/docs/tutorials/quantum-rules.md), [`K_S K_S` amplitude implementation](https://github.com/denehoffman/gluex-ksks-analysis/blob/fe10f69/src/gluex_ksks/amplitudes.py)
 
-**Approved first builder scope.** Support both helicity and Gottfried–Jackson through typed `gluex.pwa.Frame` choices. Use the specified producing beam, recoil, and daughter pair to define the frames consistently. Start with one mass-independent complex coefficient per selected wave for binned studies. Add per-wave mass-dependent dynamics later for more complex unbinned models. Whether that uses a separate builder or an optional argument remains open.
+**Approved builder scope.** Support both helicity and Gottfried–Jackson through typed `gluex.pwa.Frame` choices. Use the specified producing beam, recoil, and daughters to define the frames consistently. The binned model has one mass-independent complex coefficient per selected wave. The optional per-wave dynamics use the same angular basis.
 
 **Decay argument naming.** Use `daughters=` for the outgoing particles of a decay vertex. Keep it a sequence so the same operation can accept multibody decays as support expands. The first model implementation validates the two-pseudoscalar case.
 
@@ -150,7 +158,19 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 7. PAWIAN configuration generator
 
-**Deferred pending a scope and API review.** Decide which production formalisms, decay topologies, dynamics, and fit settings the generator should support before committing to its public API. Reflectivity photoproduction with canonical two-body cascades and a shared event layout is a starting point for that review.
+**Implemented first renderer.** `PawianConfig(reaction, productions, ...)`
+uses the GlueX reaction and wave definitions to generate a single-channel
+`gammapReactionApp` configuration with reflectivity production and
+canonical two-pseudoscalar decays. The job can render arguments and write
+standalone, server, and client launchers. The current renderer verifies
+the complete starting-parameter list against the native reference dump.
+[PAWIAN guide](pawian.md)
+
+**Further scope.** Additional decay trees and spinful daughters need
+decay-vertex declarations and verified coupling enumeration. Native line
+shapes need typed dynamics and their parameter constraints. Add Cano or
+Heli production and coupled channels after independent native likelihood
+tests for those paths.
 
 **Approved output scope.** Generate a version-targeted `gammapReactionApp` configuration and its starting-parameter file. Refer to existing data and MC files by path. Event-file writing is a separate call to the existing Pawian writer.
 
@@ -180,9 +200,9 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 10. Model selection and regularization
 
-**Worked example implemented.** The kaon-pair example scans laddu's lasso and ridge penalties, applies a wave-level activity threshold, and validates separate unpenalized refits on independent pseudo-data. The chosen fit is evaluated on a third sample. The fit-result information criteria remain laddu work. [Regularization guide](regularization.md)
+**Worked example implemented.** The kaon-pair example scans laddu's lasso and ridge penalties, applies a wave-level activity threshold, and validates separate unpenalized refits on independent pseudo-data. The chosen fit is evaluated on a third sample. Builds of laddu exposing information criteria can also rank the unpenalized refits by AIC or BIC. [Regularization guide](regularization.md)
 
-**Approved fit-result API in laddu.** Expose `fit.aic` and `fit.bic(n_observations=...)` for comparable fits using the maximized, unpenalized log likelihood. Count independently fitted real parameters once after fixed parameters, shared parameters, and phase constraints. Compute `AIC = −2 log L + 2k` and `BIC = −2 log L + k log n`. The caller supplies the independent observation count for BIC. Use the same observations and likelihood convention when ranking fits. Signed weights and other pseudo-likelihoods need an explicit statistical policy before reporting standard criteria.
+**Fit-result API in laddu.** Read `fit.aic` and `fit.bic` as properties. Use the same observations and likelihood convention when ranking fits. Signed weights and other pseudo-likelihoods need an explicit statistical policy before reporting standard criteria.
 
 **Approved first regularization deliverable.** Write a GlueX worked example using laddu’s existing `LassoPenalty` and `RidgePenalty`. Scan strengths, record the seed, convergence, and unpenalized objective at each solution, and keep combinations from the same physical event together in any held-out split. Use a reference magnitude for shape-only fits. When selecting waves, define activity at the wave level, and score a separate unpenalized refit of the selected model. Use the example to identify which parts warrant generalization. [laddu likelihoods](https://github.com/denehoffman/laddu/blob/main/docs/tutorials/likelihoods.md), [Guegan et al., *Model selection for amplitude analysis*](https://arxiv.org/abs/1505.05133)
 
@@ -261,9 +281,10 @@ These are public namespaces for discussion. Existing event formats and generatio
 | Python namespace | Change | Responsibility |
 | --- | --- | --- |
 | `gluex.channels` | New | ReactionFilter specs, particle-slot labels, validation, and lowering to `laddu.Channel`. A Rust module would own the parser and topology conversion. |
-| `gluex.datasets` | New | Production paths and inventories. Keep file naming, discovery, and sample roles here. |
+| `gluex.datasets` | Extend | Local production paths and inventories for data, accepted MC, and thrown MC. |
+| `gluex.rucio` | New | Read-only GlueX catalog discovery with a configured Rucio client. |
 | `gluex.io` | Extend | Analysis Tree and Thrown Tree inspection and readers, plus an AmpTools writer. |
-| `gluex.pwa` | New | GlueX model builders and convention reports. Document a regularization example using laddu’s generic penalties and proposed fit-result AIC/BIC. |
+| `gluex.pwa` | Extend | GlueX model builders with optional per-wave dynamics. Use laddu for penalties and fit criteria. |
 | `gluex.moments` | New | Optional adapter from datasets and GlueX conventions to momentous. |
 | `gluex.amptools` and `gluex.pawian` | New | Config import and export. Both can reuse `gluex.io` for event files. |
 | `gluex.systematics` | New | Barlow comparisons and reusable systematic-variation results. |
