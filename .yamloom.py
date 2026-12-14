@@ -32,7 +32,7 @@ wheel_platforms = tuple(
 
 build_jobs = MaturinBuildSuite(
     python_profile='all',
-    needs=['build-test-check'],
+    needs=['build-test-check', 'test-moments'],
     condition=build_condition,
     sccache=~context.github.ref.startswith('refs/tags/'),
     minimum_python='3.11',
@@ -67,6 +67,22 @@ release_workflow = Workflow(
                 script('uvx ruff@0.17.6 check .yamloom.py python src/python'),
                 script('uvx ty@1.2.0 check python/tests'),
                 script('uv run --no-sync pytest python/tests'),
+            ],
+        ),
+        'test-moments': Job(
+            name='Angular moments / Python 3.12',
+            runs_on='ubuntu-latest',
+            steps=[
+                Checkout(),
+                SetupRust(),
+                SetupUV(python_version='3.12'),
+                script(
+                    'uv venv',
+                    '. .venv/bin/activate',
+                    'uvx maturin develop --uv --extras moments,tests',
+                    'python -c "import momentous"',
+                    'python -m pytest python/tests/test_moments.py',
+                ),
             ],
         ),
         **build_jobs,

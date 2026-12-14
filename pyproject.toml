@@ -33,7 +33,7 @@ gluex = "gluex:_console_main"
 
 [project.optional-dependencies]
 moments = [
-    "momentous>=0.2.0,<0.3; python_version >= '3.12'",
+    "momentous>=0.2.0,<0.4; python_version >= '3.12'",
 ]
 plots = [
     "matplotlib>=3.9,<4",
