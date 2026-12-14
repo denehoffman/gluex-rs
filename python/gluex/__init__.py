@@ -6,11 +6,11 @@ from . import gluex as _native
 from .gluex import *  # noqa: F403 - Re-export the native gluex API.
 
 __all__ = [name for name in _native.__all__ if name != "_plotting"]
-__all__ += ["pawian", "plotting", "rucio", "selection"]  # noqa: F405 - Loaded on first access.
+__all__ += ["plotting", "rucio", "selection"]  # noqa: F405 - Loaded on first access.
 
 
 def __getattr__(name: str):
-    if name in {"pawian", "plotting", "rucio", "selection"}:
+    if name in {"plotting", "rucio", "selection"}:
         return _import_module(f".{name}", __name__)
     message = f"module {__name__!r} has no attribute {name!r}"
     raise AttributeError(message)

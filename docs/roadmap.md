@@ -2,7 +2,7 @@
 
 These are proposals for review. The gluex-rs findings are based on source inspection at `5cb8245`. The Python examples are API sketches.
 
-I’d start with the high-impact I/O and luminosity fixes and a small ReactionFilter channel parser. Dataset inventories, the plotting style, and PDG lookups can be useful on their own. A shared `K_S K_S` case can then exercise channel construction, PWA models, AmpTools import, and angular moments before tackling PAWIAN export.
+I’d start with the high-impact I/O and luminosity fixes and a small ReactionFilter channel parser. Dataset inventories, the plotting style, and PDG lookups can be useful on their own. A shared `K_S K_S` case can then exercise channel construction, PWA models, AmpTools import, and angular moments.
 
 ## Feature candidates
 
@@ -156,29 +156,13 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 **Validation.** Compare raw intensities on identical events and parameters, then check accepted and generated integrals and the combined objective. Include interference, permutations, shared coefficients with different scales, and an expanded multi-reaction fixture. Account for event weighting and event-count normalization when comparing against the public AmpTools intensity reporting API. Use existing laddu amplitude expressions where numerical agreement holds. [Polarized GlueX conventions in AmpTools](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=4094), [existing event I/O](format-io.md)
 
-### 7. PAWIAN configuration generator
+### 7. PAWIAN configuration generator (deferred)
 
-**Implemented first renderer.** `PawianConfig(reaction, productions, ...)`
-uses the GlueX reaction and wave definitions to generate a single-channel
-`gammapReactionApp` configuration with reflectivity production and
-canonical two-pseudoscalar decays. The job can render arguments and write
-standalone, server, and client launchers. The current renderer verifies
-the complete starting-parameter list against the native reference dump.
-[PAWIAN guide](pawian.md)
-
-**Further scope.** Additional decay trees and spinful daughters need
-decay-vertex declarations and verified coupling enumeration. Native line
-shapes need typed dynamics and their parameter constraints. Add Cano or
-Heli production and coupled channels after independent native likelihood
-tests for those paths.
-
-**Approved output scope.** Generate a version-targeted `gammapReactionApp` configuration and its starting-parameter file. Refer to existing data and MC files by path. Event-file writing is a separate call to the existing Pawian writer.
-
-**Approved shared layout.** Use a typed event layout with the config and event-file writer. It carries the declared final-state order, four-vector component order, units, and eventwise polarization. Use the existing writer defaults of `Px Py Pz E` in GeV, with weights and polarization disabled. Represent data and MC weight flags separately where the PAWIAN config distinguishes them.
-
-**Approved programmatic input.** Define the fit entirely in Python through strongly typed classes with optional keyword-only arguments for common settings. Use one general PAWIAN config entry point, taking reaction and model declarations as input. Start with photoproduction, with support for eventwise linear polarization. Use the two-pseudoscalar comparison as a reference fixture and validate support for a given topology when generating the configuration.
-
-**Approved parameter generation.** Generate the starting-parameter names in Python for the supported PAWIAN version. Verify the complete generated list against `dumpDefaultParams` in tests. Use the `dene_development` checkout's `Examples/gammap/comparison/` fixture to verify the supported dialect, event layout, parameter names, and numerical agreement. [PAWIAN parser arguments](https://panda-wiki.gsi.de/PWA/ParserArguments), [PAWIAN software](https://panda-wiki.gsi.de/PWA/PawianPwaSoftware), [existing event I/O](format-io.md)
+Defer config generation, starting parameters, and local and distributed launch
+scripts beyond 0.4.0. Revisit the Python API after working through native
+PAWIAN fits that exercise reflectivity, decay dynamics, and parameters shared
+across channels. [PAWIAN event I/O](format-io.md) remains available through
+`gluex.io`.
 
 ### 8. AmpTools event writer
 
@@ -286,7 +270,7 @@ These are public namespaces for discussion. Existing event formats and generatio
 | `gluex.io` | Extend | Analysis Tree and Thrown Tree inspection and readers, plus an AmpTools writer. |
 | `gluex.pwa` | Extend | GlueX model builders with optional per-wave dynamics. Use laddu for penalties and fit criteria. |
 | `gluex.moments` | New | Optional adapter from datasets and GlueX conventions to momentous. |
-| `gluex.amptools` and `gluex.pawian` | New | Config import and export. Both can reuse `gluex.io` for event files. |
+| `gluex.amptools` | New | Import AmpTools configurations and convert supported models to laddu. Use `gluex.io` for event files. |
 | `gluex.systematics` | New | Barlow comparisons and reusable systematic-variation results. |
 | `gluex.plotting` | New | Cut flow, other one-call diagnostic plots, and the opt-in Matplotlib style. |
 | `gluex.selection` | New | GlueX combination selection and RF accidental subtraction. |
