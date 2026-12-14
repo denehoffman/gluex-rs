@@ -155,5 +155,7 @@ def test_explicit_grouping_and_daughter_order():
     )
     expected = reference_sample([1, 1], [1.0, -0.1], gluex.pwa.Frame.HELICITY)
     assert constants.polarization is not None
+    assert isinstance(constants.polarization.magnitude, np.ndarray)
+    assert isinstance(constants.polarization.angle, np.ndarray)
     np.testing.assert_allclose(constants.polarization.magnitude, 0.4)
     np.testing.assert_allclose(constants.polarization.angle, expected.polarization.angle)

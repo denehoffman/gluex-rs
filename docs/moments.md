@@ -1,7 +1,7 @@
 # Angular moments with momentous
 
 Install the optional extra on Python 3.12 or newer. The extra uses momentous
-0.2 with laddu 0.31. The base gluex-rs installation also supports Python 3.11.
+0.2 with laddu 0.34. The base gluex-rs installation also supports Python 3.11.
 
 ```sh
 pip install "gluex-rs[moments]"

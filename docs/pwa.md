@@ -28,7 +28,7 @@ builder requires even `l`, so exchanging the daughter slots leaves the
 intensity invariant. A channel constructed from a ReactionFilter reaction
 already carries the particle metadata. Supply identifiable pseudoscalar
 metadata on daughter edges when constructing a laddu channel directly. Use
-laddu's selection rules to choose candidate waves. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/v0.31.0/docs/tutorials/quantum-rules.md)
+laddu's selection rules to choose candidate waves. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/v0.34.0/docs/tutorials/quantum-rules.md)
 
 The default helicity frame uses the direction opposite the recoil in the
 pair rest frame. Pass `frame=gluex.pwa.Frame.GOTTFRIED_JACKSON` to use the
