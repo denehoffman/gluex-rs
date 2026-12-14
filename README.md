@@ -16,7 +16,6 @@ If you already know RCDB and CCDB, the central idea is straightforward: open bot
 - [Build polarized partial-wave models](docs/pwa.md)
 - [Compute angular moments with momentous](docs/moments.md)
 - [Import AmpTools models into laddu](docs/amptools.md)
-- [Prepare PAWIAN fits and launch scripts](docs/pawian.md)
 - [Use the command line](docs/cli.md)
 - [Generate standalone HDDM events](docs/generation.md)
 - [Read and write AmpTools, FSRoot, and Pawian events](docs/format-io.md)
