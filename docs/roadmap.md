@@ -140,7 +140,7 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 **Approved grouping default.** Use recognized GlueX source-entry identity to group reconstructed combinations. For linked accepted MC, use the generated-parent identity that its rows share with the thrown dataset. Use the thrown dataset's own source-entry identity for generated MC. Accept explicit `events=` for alternate groupings and require it when the expected provenance is unavailable. Ordinary `(run_number, event_number)` alone can be ambiguous for merged MC. Choosing shared IDs and choosing truth or reconstructed coordinates are separate decisions when constructing a `momentous.Acceptance`.
 
-**Validation.** Polarized toys check both frames, daughter order, the production-plane angle, signed weights, and grouped accepted hypotheses. Compare the linked response, extracted moments, and covariance with direct momentous 0.2 use on laddu 0.31. [Angular moments guide](moments.md), [GlueX moment analysis reference](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=6124)
+**Validation.** Polarized toys check both frames, daughter order, the production-plane angle, signed weights, and grouped accepted hypotheses. Compare the linked response, extracted moments, and covariance with direct momentous 0.2 use on laddu 0.34. [Angular moments guide](moments.md), [GlueX moment analysis reference](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=6124)
 
 ### 6. AmpTools configuration import
 
@@ -200,7 +200,7 @@ tests for those paths.
 
 ### 10. Model selection and regularization
 
-**Worked example implemented.** The kaon-pair example scans laddu's lasso and ridge penalties, applies a wave-level activity threshold, and validates separate unpenalized refits on independent pseudo-data. The chosen fit is evaluated on a third sample. Builds of laddu exposing information criteria can also rank the unpenalized refits by AIC or BIC. [Regularization guide](regularization.md)
+**Worked example implemented.** The kaon-pair example scans laddu's lasso and ridge penalties, applies a wave-level activity threshold, and validates separate unpenalized refits on independent pseudo-data. The chosen fit is evaluated on a third sample. The example can also rank unpenalized refits by AIC or BIC using laddu’s fit results. [Regularization guide](regularization.md)
 
 **Fit-result API in laddu.** Read `fit.aic` and `fit.bic` as properties. Use the same observations and likelihood convention when ranking fits. Signed weights and other pseudo-likelihoods need an explicit statistical policy before reporting standard criteria.
 

@@ -23,7 +23,6 @@ MAGNITUDE_CUTOFF = 0.05
 STRENGTHS = (0.0, 10.0, 40.0, 160.0, 640.0)
 EXECUTION = ld.Execution("cpu", threads=1, mpi=False)
 Criterion = Literal["validation", "aic", "bic"]
-HAS_INFORMATION_CRITERIA = all(hasattr(ld.FitResult, name) for name in ("aic", "bic"))
 
 
 def generation_channel() -> ld.Channel:
@@ -94,9 +93,6 @@ def run(
     seed: int, *, sample_scale: int = 1, magnitude_cutoff: float = MAGNITUDE_CUTOFF,
     criterion: Criterion = "validation",
 ) -> list[dict[str, Any]]:
-    if criterion != "validation" and not HAS_INFORMATION_CRITERIA:
-        msg = "AIC and BIC require a laddu build with FitResult.aic and FitResult.bic"
-        raise RuntimeError(msg)
     records: list[dict[str, Any]] = []
 
     def report(stage: str, **fields: object) -> None:
@@ -163,12 +159,8 @@ def run(
                 [ld.NLL(candidate, data=validation, accepted_mc=accepted_mc)], execution=EXECUTION,
             )
             validation_nll = validation_likelihood.nll(parameters)
-            if HAS_INFORMATION_CRITERIA:
-                # The fixed model has no complexity penalty and needs no optimizer.
-                aic, bic = (
-                    (training_nll, training_nll)
-                    if refit is None else (getattr(refit, "aic", None), getattr(refit, "bic", None))
-                )
+            # The fixed model has no complexity penalty and needs no optimizer.
+            aic, bic = (training_nll, training_nll) if refit is None else (refit.aic, refit.bic)
             score = {"validation": validation_nll, "aic": aic, "bic": bic}[criterion]
             if score is not None and isfinite(score) and score < best_score:
                 best_score = score
@@ -272,8 +264,6 @@ def main() -> None:
         parser.error("--sample-scale must be a positive integer")
     if not isfinite(args.magnitude_cutoff) or args.magnitude_cutoff < 0:
         parser.error("--magnitude-cutoff must be finite and nonnegative")
-    if args.criterion != "validation" and not HAS_INFORMATION_CRITERIA:
-        parser.error("--criterion aic/bic requires a laddu build with FitResult.aic and FitResult.bic")
     records = run(
         args.seed, sample_scale=args.sample_scale, magnitude_cutoff=args.magnitude_cutoff,
         criterion=args.criterion,

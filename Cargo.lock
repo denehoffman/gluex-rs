@@ -1444,6 +1444,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpmath"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9257efc836b1fe3f741279666a5cb3f07de0df811999630ad1734849f18240d7"
+
+[[package]]
 name = "fs4"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1543,9 +1549,9 @@ dependencies = [
 
 [[package]]
 name = "ganesh"
-version = "0.32.0"
+version = "0.32.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b78031c92156e76308bfafe6b5c688abe16cdfba8627647ddbacbc9d50fef7ea"
+checksum = "1b48832ed0778674f8560ad6a005931fc500dc6cdbf828cee653b531c64eedad"
 dependencies = [
  "ciborium",
  "ctrlc",
@@ -2202,9 +2208,9 @@ dependencies = [
 
 [[package]]
 name = "laddu"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19edce336098f74e94643036e6f02ae8a3ab47259bc6cfc17eec798dfd00a5c1"
+checksum = "377d4ab65538d34ffa0a758989599b31aabe0f7004cf89e2d2df5faf0ba61234"
 dependencies = [
  "laddu-amplitudes",
  "laddu-autodiff",
@@ -2222,9 +2228,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-amplitudes"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08bcfc4ea01abccd7aebe7f05c5a8eaae8110c27fa0100d08f58d50ee48fe5f8"
+checksum = "ab28b9993f74fe714a86a84be8e5b0dc6482432ddfdfe2b13fc84dba64926748"
 dependencies = [
  "laddu-expr",
  "laddu-kernel",
@@ -2235,9 +2241,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-autodiff"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9017212c8ec8ef58284b65f06834964ec333b5b3c9e80e492495cc0987c18761"
+checksum = "94559ae0f697747d3b2e2a5c8aa15ffbdaee53b2f06b58aea875b012d36ca44e"
 dependencies = [
  "laddu-compile",
  "laddu-expr",
@@ -2249,9 +2255,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-cas-macros"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "077e22a75f031599ae2ecd187765a8000fe82f71378ee5426825948fcbc7316c"
+checksum = "e906d2a13b3d93442021af62ada7714e8fbfeb668578f03431840b733f7f86ab"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2260,9 +2266,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-compile"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "690c489357bc1eb73ca27b5a84ee60df27cf9a562e45e84fd6db18066039c424"
+checksum = "1e0de56fbb68d3a625fdf0f8cb7d86367056e84e962c8b9c4be7b00e8b920c0b"
 dependencies = [
  "egg",
  "good_lp",
@@ -2276,9 +2282,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-data"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "faf294162ead5a9b97652d7d2414dab70b1f193985926bf3989a1085adf45300"
+checksum = "e49eb90060b43ca1d211306130481da4295618c1bd772397ca1e7deee509db57"
 dependencies = [
  "accurate",
  "arrow",
@@ -2298,9 +2304,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-expr"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a78a291f77174fd1a74b353fe9cfdd2a4509e68d2598725fce271fcd3dba737b"
+checksum = "33226cc9e91458dc349a6ba65ac1c037bf6e12cc5077e5e80084a7768439f781"
 dependencies = [
  "auto_ops",
  "fastrand",
@@ -2312,9 +2318,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-fit"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43b0c6fcf602d9a07920a2bbd71c9736e1fa87937ef230b12968546566261c9a"
+checksum = "d87c71603dcee50485efa7da0efc97c72174a52bb83f01d9c1454bcc44ab3df2"
 dependencies = [
  "ganesh",
  "laddu-expr",
@@ -2328,9 +2334,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-generation"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce9d3dca8cd64282e953897b97c1469771031be88e2a9c17716e280cb34736f7"
+checksum = "eb88d67d852c798453e65d7fafc07a3a63cd58869a4a890c63d88585d9790a31"
 dependencies = [
  "laddu-compile",
  "laddu-data",
@@ -2347,9 +2353,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-kernel"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01afd76d6a844a508e1e218ee06dd7312197edb39ad08cf520bf8ea7233b261f"
+checksum = "4acf9797297f67e1691ebf5e7ff7e037516c69effd1e25cdf851d09e6af78329"
 dependencies = [
  "laddu-expr",
  "num",
@@ -2359,9 +2365,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-likelihood"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "997d564167980e3a2d5a62a90e024ae3cfad9685285c82dc73c72b5ac30f9344"
+checksum = "e8f1adfe62bf1d05ff72c08ecee5a8256f247adbf44222a2648a75ea468df7fa"
 dependencies = [
  "auto_ops",
  "laddu-compile",
@@ -2377,9 +2383,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-memory"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7567d9873501c8be65c3d131b5e9b9a19e074c7d5c3ec2fe3f2c6495e0f9661a"
+checksum = "daf4ee32cbb86c6982daf7511d3bf13a9881db2d76140a54c3843d63be68d815"
 dependencies = [
  "objc2-metal",
  "serde",
@@ -2390,9 +2396,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-physics"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "243dea376402c8751b071139ddbe3e100dee1522b2d687532263adec51dd551d"
+checksum = "e9f02a36f6c821aa7aef36551856a7e9d776bb725fbc2956e7bca13e640942a3"
 dependencies = [
  "approx",
  "auto_ops",
@@ -2411,9 +2417,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-runtime"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebf5172f63e973f9c2d5ed3918c957b6df0e6c844b5f7da086d2edc4594d85ca"
+checksum = "d4d80b3948434b03d747051192855e7c76f231f3ce2f41c167d77a1c3722e689"
 dependencies = [
  "laddu-autodiff",
  "laddu-compile",
@@ -2638,10 +2644,11 @@ dependencies = [
 
 [[package]]
 name = "maryada"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58c218ac20da44bfe04772c94587bfbe103923b08475301a734acb3199a51fb2"
+checksum = "9bdcf730e8868b5882b7bb535777914d65801159239f02fd282ca0a20a07474e"
 dependencies = [
+ "fpmath",
  "libm",
  "nalgebra",
  "num-complex",

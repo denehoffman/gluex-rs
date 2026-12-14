@@ -49,6 +49,7 @@ fn build_channel() -> GlueXGenerationResult<Channel> {
         .set_target_id()?;
     channel
         .edge("X")
+        .generated_only()
         .mass_proposal(MassProposal::uniform(1.0, 2.0));
     channel
         .edge("ks1")
@@ -237,9 +238,9 @@ fn sequential_wave(
     let beam_axis = production.vec3("gamma")?;
     let helicity_axis = production.vec3("X")?;
     let production_normal = beam_axis.cross(&helicity_axis);
-    let production_theta = production.theta("X", beam_axis.clone(), Vec3::y())?;
+    let production_theta = production.theta("X", beam_axis.clone())?;
     let production_phi = production.phi("X", beam_axis, Vec3::y())?;
-    let decay_theta = decay.theta("ks1", helicity_axis.clone(), production_normal.clone())?;
+    let decay_theta = decay.theta("ks1", helicity_axis.clone())?;
     let decay_phi = decay.phi("ks1", helicity_axis, production_normal)?;
     let resonance_spin = resonance.spin()?;
     let photon_spin = channel.particle("gamma")?.spin()?;
@@ -368,14 +369,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let res = generator.generate_unweighted_to(
         UnweightedConfig {
-            events: 10_000,
-            max_proposals: None,
-            seed: 0,
-            diagnostics: false,
             envelope: EnvelopeMode::Strict { max_weight: 6.5e-5 },
-            envelope_overflow: EnvelopeOverflow::default(),
-            memory: MemoryBudget::Auto,
-            index: None,
+            ..UnweightedConfig::new(10_000)
         },
         Some(&evaluator),
         &mut sink,

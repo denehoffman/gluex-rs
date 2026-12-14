@@ -172,7 +172,7 @@ Matching runs before either dataset is returned and raises an error if an accept
 
 ## Distributed I/O with MPI
 
-Install an MPI implementation and its development headers, then add the optional laddu MPI backend to the same Python environment as gluex-rs. The [package metadata](../pyproject.toml) lists the supported laddu versions. [laddu MPI installation](https://github.com/denehoffman/laddu/blob/v0.31.0/docs/installation.md#mpi-installation)
+Install an MPI implementation and its development headers, then add the optional laddu MPI backend to the same Python environment as gluex-rs. The [package metadata](../pyproject.toml) lists the supported laddu versions. [laddu MPI installation](https://github.com/denehoffman/laddu/blob/v0.34.0/docs/installation.md#mpi-installation)
 
 ```sh
 uv add "laddu[mpi]"
