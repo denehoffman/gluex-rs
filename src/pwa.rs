@@ -162,6 +162,9 @@ pub(crate) fn two_pseudoscalar_intensity(
 /// Compile a polarized two-pseudoscalar model with optional per-wave scalar amplitudes.
 ///
 /// Dynamics multiply the complex production coefficients before the coherent sums.
+/// Each occurrence retains the tags of its line shapes inside the wave label.
+/// With laddu 0.35, combine `Tag::new(wave.label())` and a resonance tag with
+/// `&` to project the resonance in just that wave.
 ///
 /// # Errors
 /// Returns an error for an invalid model or a non-scalar or unknown-wave dynamics expression.
