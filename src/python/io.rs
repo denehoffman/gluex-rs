@@ -21,8 +21,8 @@ pub(crate) mod io {
     use crate::{
         generation::{GlueXHddmConfig, HddmSink},
         io::{
-            AmpToolsSource, FsRootLayout, FsRootSource, PawianOrder, PawianSink, PawianSource,
-            PawianUnit,
+            AmpToolsSource, FinalStateSpec, FsRootLayout, FsRootSource, PawianOrder, PawianSink,
+            PawianSource, PawianUnit,
         },
     };
     use laddu::data::{
@@ -112,22 +112,25 @@ pub(crate) mod io {
         PyRuntimeError::new_err(error.to_string())
     }
 
-    fn labels(particles: Option<usize>, names: Option<Vec<String>>) -> PyResult<Vec<String>> {
-        let names = match (particles, names) {
-            (None, None) => {
+    fn pawian_final_state(
+        particles: Option<usize>,
+        names: Option<Vec<String>>,
+    ) -> PyResult<FinalStateSpec> {
+        if let Some(names) = names {
+            if particles.is_some_and(|particles| particles != names.len()) {
                 return Err(PyValueError::new_err(
-                    "supply particles or final_state_names",
+                    "particles must match the length of final_state_names",
                 ));
             }
-            (Some(particles), None) => (1..=particles).map(|i| format!("final_{i}")).collect(),
-            (_, Some(names)) => names,
-        };
-        if particles.is_some_and(|particles| particles != names.len()) {
-            return Err(PyValueError::new_err(
-                "particles must match the length of final_state_names",
-            ));
+            return checked_names(names).map(FinalStateSpec::Names);
         }
-        checked_names(names)
+        match particles {
+            Some(0) => Err(PyValueError::new_err("particles must be positive")),
+            Some(count) => Ok(FinalStateSpec::Count(count)),
+            None => Err(PyValueError::new_err(
+                "supply particles or final_state_names",
+            )),
+        }
     }
 
     fn checked_names(names: Vec<String>) -> PyResult<Vec<String>> {
@@ -144,21 +147,41 @@ pub(crate) mod io {
         Ok(names)
     }
 
-    fn order(value: &str) -> PyResult<PawianOrder> {
-        match value {
-            "px_py_pz_e" => Ok(PawianOrder::PxPyPzE),
-            "e_px_py_pz" => Ok(PawianOrder::EPxPyPz),
-            _ => Err(PyValueError::new_err(
-                "order must be 'px_py_pz_e' or 'e_px_py_pz'",
-            )),
-        }
+    #[derive(Clone, Copy)]
+    struct PawianOptions {
+        weights: Option<bool>,
+        polarization: bool,
+        order: PawianOrder,
+        unit: PawianUnit,
     }
 
-    fn unit(value: &str) -> PyResult<PawianUnit> {
-        match value {
-            "GeV" => Ok(PawianUnit::GeV),
-            "MeV" => Ok(PawianUnit::MeV),
-            _ => Err(PyValueError::new_err("unit must be 'GeV' or 'MeV'")),
+    impl PawianOptions {
+        fn new(
+            weights: Option<bool>,
+            polarization: bool,
+            order: &str,
+            unit: &str,
+        ) -> PyResult<Self> {
+            let order = match order {
+                "px_py_pz_e" => PawianOrder::PxPyPzE,
+                "e_px_py_pz" => PawianOrder::EPxPyPz,
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "order must be 'px_py_pz_e' or 'e_px_py_pz'",
+                    ));
+                }
+            };
+            let unit = match unit {
+                "GeV" => PawianUnit::GeV,
+                "MeV" => PawianUnit::MeV,
+                _ => return Err(PyValueError::new_err("unit must be 'GeV' or 'MeV'")),
+            };
+            Ok(Self {
+                weights,
+                polarization,
+                order,
+                unit,
+            })
         }
     }
 
@@ -179,11 +202,8 @@ pub(crate) mod io {
         },
         FsRoot(FsRootLayout),
         Pawian {
-            names: Vec<String>,
-            weights: bool,
-            polarization: bool,
-            order: PawianOrder,
-            unit: PawianUnit,
+            final_state: FinalStateSpec,
+            options: PawianOptions,
         },
     }
 
@@ -209,17 +229,14 @@ pub(crate) mod io {
                 }
                 Self::FsRoot(layout) => Source::FsRoot(layout.clone().source(path)),
                 Self::Pawian {
-                    names,
-                    weights,
-                    polarization,
-                    order,
-                    unit,
+                    final_state,
+                    options,
                 } => Source::Pawian(
-                    PawianSource::new(path, names.clone())
-                        .with_weights(*weights)
-                        .with_polarization(*polarization)
-                        .with_order(*order)
-                        .with_unit(*unit),
+                    PawianSource::new(path, final_state.clone())
+                        .with_weights(options.weights.unwrap_or(false))
+                        .with_polarization(options.polarization)
+                        .with_order(options.order)
+                        .with_unit(options.unit),
                 ),
             }
         }
@@ -244,11 +261,8 @@ pub(crate) mod io {
         },
         FsRoot(FsRootLayout),
         Pawian {
-            names: Vec<String>,
-            weights: bool,
-            polarization: bool,
-            order: PawianOrder,
-            unit: PawianUnit,
+            final_state: Option<FinalStateSpec>,
+            options: PawianOptions,
         },
         Hddm(GlueXHddmConfig),
     }
@@ -277,18 +291,21 @@ pub(crate) mod io {
                 }
                 Self::FsRoot(layout) => Box::new(layout.clone().sink(path)),
                 Self::Pawian {
-                    names,
-                    weights,
-                    polarization,
-                    order,
-                    unit,
-                } => Box::new(
-                    PawianSink::new(path, names.clone())
-                        .with_weights(*weights)
-                        .with_polarization(*polarization)
-                        .with_order(*order)
-                        .with_unit(*unit),
-                ),
+                    final_state,
+                    options,
+                } => {
+                    let mut sink = PawianSink::new(path)
+                        .with_polarization(options.polarization)
+                        .with_order(options.order)
+                        .with_unit(options.unit);
+                    if let Some(state) = final_state {
+                        sink = sink.with_final_state(state.clone());
+                    }
+                    if let Some(weights) = options.weights {
+                        sink = sink.with_weights(weights);
+                    }
+                    Box::new(sink)
+                }
                 Self::Hddm(config) => {
                     Box::new(HddmSink::new(path, config.clone()).map_err(io_error)?)
                 }
@@ -652,36 +669,19 @@ pub(crate) mod io {
     }
 
     fn pawian_config(
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
-        weights: bool,
+        weights: Option<bool>,
         polarization: bool,
         order: &str,
         unit: &str,
     ) -> PyResult<Sink> {
         Ok(Sink::Pawian {
-            names: labels(particles, final_state_names)?,
-            weights,
-            polarization,
-            order: self::order(order)?,
-            unit: self::unit(unit)?,
+            final_state: final_state_names
+                .map(checked_names)
+                .transpose()?
+                .map(FinalStateSpec::Names),
+            options: PawianOptions::new(weights, polarization, order, unit)?,
         })
-    }
-
-    fn pawian_source_config(
-        names: Vec<String>,
-        weights: bool,
-        polarization: bool,
-        order: PawianOrder,
-        unit: PawianUnit,
-    ) -> SourceConfig {
-        SourceConfig::Pawian {
-            names,
-            weights,
-            polarization,
-            order,
-            unit,
-        }
     }
 
     /// AmpTools reader and writer specification for laddu datasets.
@@ -738,38 +738,36 @@ pub(crate) mod io {
         .map(FormatSpecResult)
     }
 
-    /// Pawian reader and writer specification for laddu datasets.
+    /// Reusable PAWIAN text layout for laddu datasets.
+    ///
+    /// Supply particles or final_state_names. A count checks the inferred
+    /// output width. Names select and order the output columns. By default
+    /// read unweighted events and reject loss of non-unit weights on write.
+    /// Set weights=True to include weights or False to discard them.
     #[pyfunction]
-    #[pyo3(signature = (*, particles=None, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV"))]
+    #[pyo3(signature = (*, particles=None, final_state_names=None, weights=None, polarization=false, order="px_py_pz_e", unit="GeV"))]
     fn pawian_format(
         py: Python<'_>,
         particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
-        weights: bool,
+        weights: Option<bool>,
         polarization: bool,
         order: &str,
         unit: &str,
     ) -> PyResult<FormatSpecResult> {
-        let names = labels(particles, final_state_names)?;
-        let order = self::order(order)?;
-        let unit = self::unit(unit)?;
+        let final_state = pawian_final_state(particles, final_state_names)?;
+        let options = PawianOptions::new(weights, polarization, order, unit)?;
         build_format(
             py,
             "pawian",
             "dat",
-            Some(pawian_source_config(
-                names.clone(),
-                weights,
-                polarization,
-                order,
-                unit,
-            )),
+            Some(SourceConfig::Pawian {
+                final_state: final_state.clone(),
+                options,
+            }),
             Some(Sink::Pawian {
-                names,
-                weights,
-                polarization,
-                order,
-                unit,
+                final_state: Some(final_state),
+                options,
             }),
         )
         .map(FormatSpecResult)
@@ -810,15 +808,18 @@ pub(crate) mod io {
         .map(FormatSinkResult)
     }
 
-    /// Configure a Pawian sink for laddu.Dataset.write_to.
+    /// Configure a PAWIAN sink for laddu.Dataset.write_to.
+    ///
+    /// Infer numbered slots or a single particle, or choose final_state_names
+    /// in output order. Set weights=True to include weights or False to discard
+    /// them. The default rejects non-unit weights.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles=None, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (path, *, final_state_names=None, weights=None, polarization=false, order="px_py_pz_e", unit="GeV", output="auto", chunk_size=None, execution=None))]
     fn pawian_sink(
         py: Python<'_>,
         path: PathBuf,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
-        weights: bool,
+        weights: Option<bool>,
         polarization: bool,
         order: &str,
         unit: &str,
@@ -829,14 +830,7 @@ pub(crate) mod io {
         format_sink(
             py,
             path,
-            pawian_config(
-                particles,
-                final_state_names,
-                weights,
-                polarization,
-                order,
-                unit,
-            )?,
+            pawian_config(final_state_names, weights, polarization, order, unit)?,
             "pawian",
             "dat",
             output,
@@ -918,28 +912,28 @@ pub(crate) mod io {
         .map(DatasetResult)
     }
 
-    /// Read Pawian text events into a laddu dataset.
+    /// Read PAWIAN text events into a laddu dataset.
+    ///
+    /// Supply particles or ordered final_state_names to define event boundaries.
+    /// Reading assumes no weight field unless weights=True.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles=None, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", cache="fastest", execution=None))]
+    #[pyo3(signature = (path, *, particles=None, final_state_names=None, weights=None, polarization=false, order="px_py_pz_e", unit="GeV", cache="fastest", execution=None))]
     fn read_pawian(
         py: Python<'_>,
         path: PathBuf,
         particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
-        weights: bool,
+        weights: Option<bool>,
         polarization: bool,
         order: &str,
         unit: &str,
         cache: &str,
         execution: Option<ExecutionInput>,
     ) -> PyResult<DatasetResult> {
-        let source = pawian_source_config(
-            labels(particles, final_state_names)?,
-            weights,
-            polarization,
-            self::order(order)?,
-            self::unit(unit)?,
-        );
+        let source = SourceConfig::Pawian {
+            final_state: pawian_final_state(particles, final_state_names)?,
+            options: PawianOptions::new(weights, polarization, order, unit)?,
+        };
         read_dataset(
             py,
             path,
@@ -1028,16 +1022,21 @@ pub(crate) mod io {
         .map(WriteResult)
     }
 
-    /// Write a laddu dataset in Pawian's default text layout.
+    /// Write a laddu dataset in PAWIAN's text layout.
+    ///
+    /// Infer consecutive final_1, final_2, ... columns or a single particle.
+    /// Use final_state_names to select and order other four-vectors. By default
+    /// write unweighted events and reject non-unit weights. Set weights=True
+    /// to write weights or False to discard them. Weights and exported
+    /// four-vector components must be finite.
     #[pyfunction]
-    #[pyo3(signature = (dataset, path, *, particles=None, final_state_names=None, weights=false, polarization=false, order="px_py_pz_e", unit="GeV", output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (dataset, path, *, final_state_names=None, weights=None, polarization=false, order="px_py_pz_e", unit="GeV", output="auto", chunk_size=None, execution=None))]
     fn write_pawian(
         py: Python<'_>,
         dataset: DatasetInput,
         path: PathBuf,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
-        weights: bool,
+        weights: Option<bool>,
         polarization: bool,
         order: &str,
         unit: &str,
@@ -1049,14 +1048,7 @@ pub(crate) mod io {
             py,
             dataset.0.bind(py),
             path,
-            pawian_config(
-                particles,
-                final_state_names,
-                weights,
-                polarization,
-                order,
-                unit,
-            )?,
+            pawian_config(final_state_names, weights, polarization, order, unit)?,
             "pawian",
             "dat",
             output,

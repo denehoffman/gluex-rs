@@ -1,6 +1,6 @@
 # Event file I/O
 
-The Python readers return `laddu.Dataset` objects. The AmpTools, FSRoot, and Pawian writers accept datasets, including selected or reweighted views, and return laddu's `WriteResult` with output paths and event counts.
+The Python readers return `laddu.Dataset` objects. The AmpTools, FSRoot, and PAWIAN writers accept datasets, including selected or reweighted views, and return laddu's `WriteResult` with output paths and event counts.
 
 ```python
 import gluex
@@ -23,22 +23,68 @@ result = laddu.io.convert(
     "events.dat", "events.root", reader=pawian, writer=fsroot,
 )
 data = fsroot.read("events.root", cache="streaming")
-data.write_to(gluex.io.pawian_sink("copy.dat", particles=3, weights=True))
+data.write_to(gluex.io.pawian_sink("copy.dat", weights=True))
 ```
 
-FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. AmpTools momentum and weight branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
-
-For Pawian, pass `final_state_names=` to set the column order or
-`particles=` to use `final_1`, `final_2`, and so on. When you supply both,
-their counts must agree. AmpTools and FSRoot infer the count from the file.
+FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. AmpTools momentum and weight branches must be `Float_t`. Both readers infer particle counts from the file.
 
 FSRoot and AmpTools readers assemble batches of up to 4,096 events and honor smaller `chunk_size=` values passed to `data.batches()`. Use `cache="streaming"` to consume batches directly. Each branch used by the reader must agree with the tree's entry count. AmpTools also checks each final-state array against `NumFinalState` for the same entry. An absent default weight branch gives every event unit weight. Errors identify the file, tree, branch, and affected zero-based entry when known.
 
-The AmpTools, FSRoot, Pawian, and HDDM sinks write to temporary files beside their destinations and publish each file atomically after finalization. On failure or cancellation, the sink discards the temporary file and leaves the destination as it was.
+The AmpTools, FSRoot, PAWIAN, and HDDM sinks write to temporary files beside their destinations and publish each file atomically after finalization. On failure or cancellation, the sink discards the temporary file and leaves the destination as it was.
 
-Pawian accepts finite signed weights. For a nonfinite weight or four-momentum component, the reader reports the file, zero-based event index, and field. Momentum errors also name the final-state slot.
+## PAWIAN events
 
-The Pawian reader decodes successive batches of up to 4,096 events and honors smaller requested batch sizes. Whitespace separates fields, so an event may span lines and a line may contain several events. Use `cache="streaming"` and pass `chunk_size=` to `data.batches()` to control the batches you consume. An incomplete or malformed event raises when the reader reaches its batch.
+PAWIAN text uses whitespace between fields. One event can span several lines,
+and one line can contain multiple events. Give `read_pawian()` and
+`pawian_format()` the number of particles or their names in file order so
+they can determine where each event ends.
+
+```python
+data = gluex.io.read_pawian("events.dat", particles=3, weights=True)
+gluex.io.write_pawian(data, "copy.dat", weights=True)
+```
+
+With `particles=3`, the reader labels the particles `final_1`, `final_2`
+and `final_3`. A reusable format also checks the inferred count when writing.
+Use `final_state_names=` to label the input and select the output columns
+in a specific order. If you supply both options, their counts must agree.
+
+```python
+fmt = gluex.io.pawian_format(
+    final_state_names=["proton", "k_short_1", "k_short_2"],
+    weights=True,
+    polarization=True,
+)
+events = fmt.read("polarized.dat", cache="streaming")
+fmt.write(events, "selected.dat")
+```
+
+`write_pawian()` and `pawian_sink()` no longer take `particles=`. They use
+consecutive `final_1`, `final_2`, … columns in numeric order or a single
+named particle. The beam and target are excluded. For multiple custom
+columns or a dataset that includes reconstructed parents, specify
+`final_state_names=` to choose the particles and their order.
+
+| `weights` | Reading | Writing |
+| --- | --- | --- |
+| Omitted or `None` | Assume no weight field | Omit weights only if every weight equals 1. A non-unit weight raises an error. |
+| `True` | Read a leading weight per event | Write one leading weight per event, including signed weights. |
+| `False` | Assume no weight field | Explicitly discard finite weights. |
+
+The reader and writer check that weights and selected momentum components
+are finite. The writer checks weights even when discarding them and checks
+momentum after unit conversion. Errors identify the file, zero-based event
+index, and field. A failed write leaves the previous file intact.
+
+With `polarization=True`, the polarization fraction and angle in radians
+follow the optional weight. The default four-vector order is
+`order="px_py_pz_e"` in `unit="GeV"`. You can also select
+`order="e_px_py_pz"` and `unit="MeV"`. The reader checks momentum balance
+and reconstructs a photon along positive Z and a stationary proton target.
+
+Use `cache="streaming"` and pass `chunk_size=` to `data.batches()` to
+consume up to 4,096 events at a time. An incomplete or malformed event
+raises when the reader reaches its batch.
 
 ## FSRoot events
 
@@ -257,7 +303,7 @@ Install an MPI implementation and its development headers, then add the optional
 uv add "laddu[mpi]"
 ```
 
-Save this example as `convert_events.py` beside a weighted Pawian file named `events.dat` with three final-state particles per event. Every rank uses the same execution configuration.
+Save this example as `convert_events.py` beside a weighted PAWIAN file named `events.dat` with three final-state particles per event. Every rank uses the same execution configuration.
 
 ```python
 import gluex

@@ -34,7 +34,7 @@ def test_pawian_dataset_round_trip(tmp_path):
     path = tmp_path / "events.dat"
     names = ["proton", "meson"]
     result = gluex.io.write_pawian(
-        sample_dataset(), path, particles=2, final_state_names=names,
+        sample_dataset(), path, final_state_names=names,
         weights=True, polarization=True, order="e_px_py_pz", unit="MeV",
     )
     assert isinstance(result, laddu.io.WriteResult)
@@ -48,6 +48,103 @@ def test_pawian_dataset_round_trip(tmp_path):
     assert data.scalar_names() == ["polarization_fraction", "polarization_angle"]
     np.testing.assert_allclose(data.weights(), [1.5])
     assert len(data) == 1
+
+
+def test_pawian_infers_numeric_order_and_checks_format_width(tmp_path):
+    path = tmp_path / "events.dat"
+    proton = np.array([[2.5, 0.0, 0.0, 2.0]])
+    meson = np.array([[3.43827208816, 0.0, 0.0, 3.0]])
+    data = laddu.Dataset.from_arrays(
+        p4s={
+            "final_2": meson,
+            "target": np.array([[0.93827208816, 0.0, 0.0, 0.0]]),
+            "beam": np.array([[5.0, 0.0, 0.0, 5.0]]),
+            "final_1": proton,
+        },
+        scalars={},
+    )
+    assert gluex.io.write_pawian(data, path).events == 1
+    fmt = gluex.io.pawian_format(particles=2)
+    with fmt.read(path).batches() as batches:
+        batch = next(iter(batches))
+        np.testing.assert_array_equal(batch.p4s["final_1"], proton)
+        np.testing.assert_array_equal(batch.p4s["final_2"], meson)
+        np.testing.assert_array_equal(batch.weights, [1.0])
+    original = path.read_bytes()
+    assert fmt.write(data, path).events == 1
+    assert path.read_bytes() == original
+    with pytest.raises(RuntimeError, match="expected 1, found 2"):
+        gluex.io.pawian_format(particles=1).write(data, path)
+    assert path.read_bytes() == original
+
+    for p4s in [
+        {"final_2": meson},
+        {"proton": proton, "meson": meson},
+        {"final_1": proton, "final_2": meson, "parent": proton + meson},
+    ]:
+        ambiguous = laddu.Dataset.from_arrays(p4s=p4s, scalars={})
+        with pytest.raises(RuntimeError, match="final_state_names"):
+            gluex.io.write_pawian(ambiguous, path)
+        assert path.read_bytes() == original
+    gluex.io.write_pawian(sample_dataset(), path, final_state_names=["meson", "proton"], weights=False)
+    np.testing.assert_array_equal(np.loadtxt(path)[:, 3], [meson[0, 0], proton[0, 0]])
+
+
+@pytest.mark.parametrize("weight", [-0.5, 0.0, np.nextafter(1.0, 2.0)])
+def test_pawian_guard_rejects_implicit_weight_loss_in_later_batches(tmp_path, weight):
+    path = tmp_path / "events.dat"
+    path.write_bytes(b"previous")
+    data = laddu.Dataset.from_arrays(
+        p4s={"recoil": np.array([[1.93827208816, 0.0, 0.0, 1.0]] * 2)},
+        scalars={},
+        weights=np.array([1.0, weight]),
+    )
+    message = r"events\.dat: event 1: non-unit weight.*weights=True.*weights=False"
+    with pytest.raises(RuntimeError, match=message):
+        gluex.io.write_pawian(data, path, chunk_size=1)
+    with pytest.raises(RuntimeError, match=message):
+        gluex.io.pawian_format(particles=1, weights=None).write(data, path, chunk_size=1)
+    with pytest.raises(RuntimeError, match=message):
+        data.write_to(gluex.io.pawian_sink(path, chunk_size=1))
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == b"previous"
+
+    weighted = gluex.io.pawian_format(particles=1, weights=True)
+    assert weighted.write(data, path).events == 2
+    np.testing.assert_array_equal(weighted.read(path).weights(), [1.0, weight])
+    data.write_to(gluex.io.pawian_sink(path, weights=False))
+    assert len(path.read_text().split()) == 8
+    np.testing.assert_array_equal(gluex.io.read_pawian(path, particles=1).weights(), [1.0, 1.0])
+
+
+@pytest.mark.parametrize("weights", [None, True, False])
+def test_pawian_writer_rejects_nonfinite_weights(tmp_path, weights):
+    path = tmp_path / "events.dat"
+    data = laddu.Dataset.from_arrays(
+        p4s={"final_1": np.array([[1.93827208816, 0.0, 0.0, 1.0]] * 2)},
+        scalars={},
+        weights=np.array([1.0, np.nan]),
+    )
+    with pytest.raises(RuntimeError, match=r"events\.dat: event 1: nonfinite weight"):
+        gluex.io.write_pawian(data, path, weights=weights, chunk_size=1)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("order", ["px_py_pz_e", "e_px_py_pz"])
+@pytest.mark.parametrize(("index", "field", "value"), [
+    (0, "E", np.inf), (1, "Px", -np.inf), (2, "Py", np.nan), (3, "Pz", 1e306),
+])
+def test_pawian_writer_checks_each_exported_component_after_unit_conversion(tmp_path, order, index, field, value):
+    path = tmp_path / "events.dat"
+    path.write_bytes(b"previous")
+    p4 = np.array([[1.93827208816, 0.0, 0.0, 1.0]] * 2)
+    p4[1, index] = value
+    data = laddu.Dataset.from_arrays(p4s={"recoil": p4}, scalars={})
+    message = rf'events\.dat: event 1: nonfinite particle "recoil" component {field}'
+    with pytest.raises(RuntimeError, match=message):
+        gluex.io.write_pawian(data, path, order=order, unit="MeV", chunk_size=1)
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == b"previous"
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -64,7 +161,7 @@ def test_pawian_late_failure_leaves_destination_untouched(tmp_path, existing):
     )
 
     with pytest.raises(RuntimeError, match="invalid polarization value"):
-        gluex.io.write_pawian(data, path, particles=1, polarization=True, chunk_size=1)
+        gluex.io.write_pawian(data, path, polarization=True, chunk_size=1)
 
     assert list(tmp_path.iterdir()) == ([path] if existing else [])
     if existing:
@@ -502,7 +599,7 @@ def test_laddu_sinks_preserve_transformed_dataset(tmp_path):
     pawian_path = tmp_path / "transformed.dat"
     result = data.write_to(
         gluex.io.pawian_sink(
-            pawian_path, particles=2, final_state_names=["proton", "meson"],
+            pawian_path, final_state_names=["proton", "meson"],
             weights=True, chunk_size=1,
         )
     )

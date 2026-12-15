@@ -41,6 +41,7 @@ pub(crate) fn proton_mass() -> f64 {
 const KINEMATIC_TOLERANCE: f64 = 1.0e-3;
 
 /// Ordered final-state columns, specified by count or explicit names.
+#[derive(Clone)]
 pub enum FinalStateSpec {
     /// Generate `final_1`, `final_2`, and so on.
     Count(usize),
@@ -734,37 +735,52 @@ impl FsRootLayout {
         }
         Ok(slots.len())
     }
+}
 
-    fn output_names(&self, schema: &Schema) -> LadduDataResult<Vec<String>> {
-        if let Some(names) = &self.final_state_names {
-            if names.is_empty() {
-                return Err(sink_error(
-                    "FSRoot requires at least one final-state vector",
-                ));
-            }
-            return Ok(names.clone());
+// Both text and scalar-tree output need an unambiguous ordering of final-state columns.
+fn output_indices(
+    schema: &Schema,
+    names: Option<&[String]>,
+    format: &str,
+) -> LadduDataResult<Vec<usize>> {
+    if let Some(names) = names {
+        if names.is_empty() {
+            return Err(sink_error(format!(
+                "{format} requires at least one final-state vector"
+            )));
         }
-        let names = schema
-            .p4s()
+        return names
             .iter()
-            .map(AsRef::as_ref)
-            .filter(|name| !matches!(*name, "beam" | "target"))
-            .collect::<Vec<&str>>();
-        let numbered = FinalStateSpec::Count(names.len()).names();
-        if !names.is_empty() && numbered.iter().all(|name| schema.p4_index(name).is_some()) {
-            return Ok(numbered);
-        }
-        if let [name] = names.as_slice()
-            && !name.strip_prefix("final_").is_some_and(|suffix| {
-                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+            .map(|name| {
+                schema
+                    .p4_index(name)
+                    .ok_or_else(|| sink_error(format!("missing four-vector {name}")))
             })
-        {
-            return Ok(vec![(*name).to_owned()]);
-        }
-        Err(sink_error(
-            "cannot infer the ordered FSRoot final state. Supply final_state_names",
-        ))
+            .collect();
     }
+    let candidates = schema
+        .p4s()
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| !matches!(name.as_ref(), "beam" | "target"))
+        .collect::<Vec<_>>();
+    if let [(index, name)] = candidates.as_slice()
+        && !name
+            .strip_prefix("final_")
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Ok(vec![*index]);
+    }
+    if !candidates.is_empty()
+        && let Some(indices) = (1..=candidates.len())
+            .map(|slot| schema.p4_index(&format!("final_{slot}")))
+            .collect::<Option<Vec<_>>>()
+    {
+        return Ok(indices);
+    }
+    Err(sink_error(format!(
+        "cannot infer the ordered {format} final state. Supply final_state_names"
+    )))
 }
 
 struct FsRootColumns<'a> {
@@ -1245,44 +1261,47 @@ impl<R: BufRead> PawianTokens<R> {
     }
 }
 
-/// Pawian text sink.
+/// PAWIAN text sink. By default only unit weights may be omitted.
 pub struct PawianSink {
     path: PathBuf,
-    final_state_names: Vec<String>,
-    weights: bool,
+    final_state: Option<FinalStateSpec>,
+    weights: Option<bool>,
     polarization: bool,
     order: PawianOrder,
     unit: PawianUnit,
     writing: Option<PawianWrite>,
-    indices: Vec<usize>,
-    polarization_indices: Option<[usize; 2]>,
 }
 
 struct PawianWrite {
     writer: BufWriter<File>,
     temporary: TempPath,
     schema: Arc<Schema>,
+    indices: Vec<usize>,
+    polarization_indices: Option<[usize; 2]>,
+    row: usize,
 }
 
 impl PawianSink {
-    /// Construct a text sink with a particle count or ordered final-state names.
-    pub fn new(path: impl Into<PathBuf>, final_state: impl Into<FinalStateSpec>) -> Self {
-        let final_state_names = final_state.into().names();
+    /// Infer consecutive numbered final-state columns or a single named particle.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            final_state_names,
-            weights: false,
+            final_state: None,
+            weights: None,
             polarization: false,
             order: PawianOrder::default(),
             unit: PawianUnit::default(),
             writing: None,
-            indices: vec![],
-            polarization_indices: None,
         }
     }
-    /// Write one leading weight per event.
+    /// Select ordered columns by name, or check the inferred count for a fixed layout.
+    pub fn with_final_state(mut self, final_state: impl Into<FinalStateSpec>) -> Self {
+        self.final_state = Some(final_state.into());
+        self
+    }
+    /// Write one leading weight per event, or explicitly discard finite weights.
     pub fn with_weights(mut self, enabled: bool) -> Self {
-        self.weights = enabled;
+        self.weights = Some(enabled);
         self
     }
     /// Write fraction and angle per event.
@@ -1312,38 +1331,57 @@ impl PawianSink {
             ));
         }
         let writer = &mut writing.writer;
+        let scale = match self.unit {
+            PawianUnit::GeV => 1.0,
+            PawianUnit::MeV => 1000.0,
+        };
         for event in batch.iter() {
-            if self.weights {
-                writeln!(writer, "{}", event.weight()).map_err(sink_error)?;
+            let error = |message: std::fmt::Arguments<'_>| {
+                sink_error(format_args!(
+                    "{}: event {}: {message}",
+                    self.path.display(),
+                    writing.row
+                ))
+            };
+            let weight = event.weight();
+            if !weight.is_finite() {
+                return Err(error(format_args!("nonfinite weight: {weight}")));
             }
-            if let Some([fraction_index, angle_index]) = self.polarization_indices {
+            match self.weights {
+                Some(true) => writeln!(writer, "{weight}").map_err(sink_error)?,
+                None if weight != 1.0 => {
+                    return Err(error(format_args!(
+                        "non-unit weight {weight} would be lost. Set weights=True to write weights or weights=False to discard them"
+                    )));
+                }
+                _ => {}
+            }
+            if let Some([fraction_index, angle_index]) = writing.polarization_indices {
                 let fraction = event.scalar(fraction_index);
                 let angle = event.scalar(angle_index);
                 if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) || !angle.is_finite() {
-                    return Err(sink_error("invalid polarization value"));
+                    return Err(error(format_args!("invalid polarization value")));
                 }
                 writeln!(writer, "{fraction} {angle}").map_err(sink_error)?;
             }
-            for &index in &self.indices {
-                let v = event.p4(index);
-                let s = match self.unit {
-                    PawianUnit::GeV => 1.0,
-                    PawianUnit::MeV => 1000.0,
-                };
-                let q = match self.order {
-                    PawianOrder::PxPyPzE => [v.px(), v.py(), v.pz(), v.e()],
-                    PawianOrder::EPxPyPz => v.components(),
-                };
-                writeln!(
-                    writer,
-                    "{} {} {} {}",
-                    q[0] * s,
-                    q[1] * s,
-                    q[2] * s,
-                    q[3] * s
-                )
+            for &index in &writing.indices {
+                let components = event.p4(index).components().map(|value| value * scale);
+                for (component, value) in ["E", "Px", "Py", "Pz"].into_iter().zip(components) {
+                    if !value.is_finite() {
+                        let particle = &writing.schema.p4s()[index];
+                        return Err(error(format_args!(
+                            "nonfinite particle {particle:?} component {component}: {value}"
+                        )));
+                    }
+                }
+                let [e, px, py, pz] = components;
+                match self.order {
+                    PawianOrder::PxPyPzE => writeln!(writer, "{px} {py} {pz} {e}"),
+                    PawianOrder::EPxPyPz => writeln!(writer, "{e} {px} {py} {pz}"),
+                }
                 .map_err(sink_error)?;
             }
+            writing.row += 1;
         }
         Ok(())
     }
@@ -1354,28 +1392,29 @@ impl EventSink for PawianSink {
         if self.writing.is_some() {
             return Err(sink_error("Pawian sink has already begun"));
         }
-        self.indices = self
-            .final_state_names
-            .iter()
-            .map(|name| {
+        let names = match &self.final_state {
+            Some(FinalStateSpec::Names(names)) => Some(names.as_slice()),
+            _ => None,
+        };
+        let indices = output_indices(&schema, names, "PAWIAN")?;
+        if let Some(FinalStateSpec::Count(expected)) = self.final_state
+            && indices.len() != expected
+        {
+            return Err(sink_error(format!(
+                "PAWIAN final-state count mismatch: expected {expected}, found {}",
+                indices.len()
+            )));
+        }
+        let polarization_indices = if self.polarization {
+            let scalar = |name: &str| {
                 schema
-                    .p4_index(name)
-                    .ok_or_else(|| sink_error(format!("missing four-vector {name}")))
-            })
-            .collect::<LadduDataResult<_>>()?;
-        self.polarization_indices = if self.polarization {
-            Some(
-                ["polarization_fraction", "polarization_angle"]
-                    .map(|name| {
-                        schema
-                            .scalar_index(name)
-                            .ok_or_else(|| sink_error(format!("missing scalar {name}")))
-                    })
-                    .into_iter()
-                    .collect::<LadduDataResult<Vec<_>>>()?
-                    .try_into()
-                    .unwrap(),
-            )
+                    .scalar_index(name)
+                    .ok_or_else(|| sink_error(format!("missing scalar {name}")))
+            };
+            Some([
+                scalar("polarization_fraction")?,
+                scalar("polarization_angle")?,
+            ])
         } else {
             None
         };
@@ -1386,6 +1425,9 @@ impl EventSink for PawianSink {
             writer: BufWriter::new(file),
             temporary,
             schema,
+            indices,
+            polarization_indices,
+            row: 0,
         });
         Ok(())
     }
@@ -1474,15 +1516,12 @@ impl EventSink for FsRootSink {
             return Err(sink_error("FSRoot sink has already begun"));
         }
         let weight_branch = self.layout.weight_name().map_err(sink_error)?.to_owned();
-        let names = self.layout.output_names(&schema)?;
-        let indices = std::iter::once("beam")
-            .chain(names.iter().map(String::as_str))
-            .map(|name| {
-                schema
-                    .p4_index(name)
-                    .ok_or_else(|| sink_error(format!("missing four-vector {name}")))
-            })
-            .collect::<LadduDataResult<Vec<_>>>()?;
+        let beam = schema
+            .p4_index("beam")
+            .ok_or_else(|| sink_error("missing four-vector beam"))?;
+        let mut indices =
+            output_indices(&schema, self.layout.final_state_names.as_deref(), "FSRoot")?;
+        indices.insert(0, beam);
         let temporary = stage_output(&self.path, ".gluex-fsroot-")
             .map_err(sink_error)?
             .into_temp_path();
@@ -1638,7 +1677,7 @@ mod tests {
         let dir = tempfile::tempdir().map_err(sink_error)?;
         let path = dir.path().join("events.dat");
         example()?.write_to(
-            &mut PawianSink::new(&path, vec!["final_1".into(), "final_2".into()])
+            &mut PawianSink::new(&path)
                 .with_weights(true)
                 .with_polarization(true)
                 .with_order(PawianOrder::EPxPyPz)
@@ -1654,6 +1693,76 @@ mod tests {
         assert!((event.p4(0).e() - 5.0).abs() < 1e-10);
         assert!((event.scalar(1) - 0.25).abs() < 1e-10);
         assert!((event.weight() - 1.5).abs() < 1e-10);
+        Ok(())
+    }
+
+    #[test]
+    fn pawian_writer_requires_a_weight_choice_before_replacing_a_file() -> LadduDataResult<()> {
+        let dir = tempfile::tempdir().map_err(sink_error)?;
+        let path = dir.path().join("events.dat");
+        std::fs::write(&path, "previous").map_err(sink_error)?;
+        let data = example()?;
+        let error = data
+            .write_to(&mut PawianSink::new(&path))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("event 0: non-unit weight 1.5"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&path).map_err(sink_error)?,
+            "previous"
+        );
+
+        data.write_to(&mut PawianSink::new(&path).with_weights(false))?;
+        let source = PawianSource::new(&path, 2);
+        let batch = source.batches(ReadPlan::default())?.next().unwrap()?;
+        assert_eq!(batch.event(0).weight(), 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn pawian_writer_reports_late_invalid_fields_and_can_restart() -> LadduDataResult<()> {
+        let dir = tempfile::tempdir().map_err(sink_error)?;
+        let path = dir.path().join("events.dat");
+        let schema = Arc::new(Schema::new(["recoil"], Vec::<String>::new(), true)?);
+        let batch = |weight, px| {
+            let recoil = RealVec4::new(proton_mass() + 1.0, px, 0.0, 1.0);
+            EventBatch::from_events(
+                Arc::clone(&schema),
+                [OwnedEvent::weighted(vec![recoil], vec![], weight)],
+            )
+        };
+        let valid = batch(-0.5, 0.0)?;
+        let mut sink = PawianSink::new(&path)
+            .with_weights(true)
+            .with_unit(PawianUnit::MeV);
+        for (weight, px, field) in [
+            (f64::NEG_INFINITY, 0.0, "weight"),
+            (1.0, f64::NAN, "particle \"recoil\" component Px"),
+            (1.0, f64::MAX, "particle \"recoil\" component Px"),
+        ] {
+            sink.begin(Arc::clone(&schema), WritePlan::default())?;
+            sink.write_batch(&valid)?;
+            let error = sink
+                .write_batch(&batch(weight, px)?)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("events.dat: event 1: nonfinite {field}")),
+                "{error}"
+            );
+            assert_eq!(
+                std::fs::read_dir(dir.path()).map_err(sink_error)?.count(),
+                0
+            );
+        }
+        sink.begin(Arc::clone(&schema), WritePlan::default())?;
+        sink.write_batch(&valid)?;
+        sink.finish()?;
+        assert!(
+            std::fs::read_to_string(&path)
+                .map_err(sink_error)?
+                .starts_with("-0.5\n")
+        );
         Ok(())
     }
 
