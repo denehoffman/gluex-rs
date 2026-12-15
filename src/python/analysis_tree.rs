@@ -5,6 +5,7 @@ use std::{
     vec,
 };
 
+use itertools::Either;
 use laddu::data::schema::SchemaColumnNames;
 use numpy::{IntoPyArray, ndarray::Array2};
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
@@ -27,6 +28,7 @@ const NDF: &str = "NDF_KinFit";
 const RF: &str = "RFTime_Measured";
 const BEAM_X4: &str = "Beam__X4_Measured";
 const BEAM_P4: &str = "Beam__P4_Measured";
+const FITTED_BEAM: &str = "ComboBeam__P4_KinFit";
 const IDS: [(&str, &str); 5] = [
     ("run_number", "uint32"),
     ("event_number", "uint64"),
@@ -719,6 +721,58 @@ impl AnalysisTreeSchema {
     }
 }
 
+/// Select Analysis Tree combinations before flattening. Supply one or both
+/// cuts. Each combination must pass every requested cut. The fit cut requires
+/// positive NDF and 0 <= chi²/NDF < max_chi2_ndf. The fitted beam energy
+/// interval is inclusive and expressed in GeV.
+#[pyclass(module = "gluex.io", frozen, skip_from_py_object)]
+#[derive(Clone, Copy)]
+pub(crate) struct AnalysisTreeCuts {
+    #[pyo3(get)]
+    pub(super) max_chi2_ndf: Option<f64>,
+    #[pyo3(get)]
+    pub(super) fitted_beam_energy: Option<(f64, f64)>,
+}
+
+#[pymethods]
+impl AnalysisTreeCuts {
+    #[new]
+    #[pyo3(signature = (*, max_chi2_ndf = None, fitted_beam_energy = None))]
+    fn new(max_chi2_ndf: Option<f64>, fitted_beam_energy: Option<(f64, f64)>) -> PyResult<Self> {
+        if max_chi2_ndf.is_none() && fitted_beam_energy.is_none() {
+            return Err(invalid(
+                "supply at least one of max_chi2_ndf or fitted_beam_energy, or omit cuts",
+            ));
+        }
+        if max_chi2_ndf.is_some_and(|limit| !limit.is_finite() || limit <= 0.0) {
+            return Err(invalid("max_chi2_ndf must be finite and positive"));
+        }
+        if let Some((low, high)) = fitted_beam_energy
+            && (!low.is_finite() || !high.is_finite() || low > high)
+        {
+            return Err(invalid(
+                "fitted_beam_energy must be a finite, ordered interval in GeV",
+            ));
+        }
+        Ok(Self {
+            max_chi2_ndf,
+            fitted_beam_energy,
+        })
+    }
+}
+
+fn cut_branches(cuts: Option<AnalysisTreeCuts>) -> impl Iterator<Item = &'static str> {
+    let fit = cuts.is_some_and(|cuts| cuts.max_chi2_ndf.is_some());
+    let energy = cuts.is_some_and(|cuts| cuts.fitted_beam_energy.is_some());
+    [
+        fit.then_some(CHI2),
+        fit.then_some(NDF),
+        energy.then_some(FITTED_BEAM),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 struct Plan {
     path: PathBuf,
     name: String,
@@ -730,6 +784,7 @@ struct Plan {
     need_beam_count: bool,
     target_z: Option<f64>,
     generated_entries: Option<Vec<u64>>,
+    cuts: Option<AnalysisTreeCuts>,
 }
 
 impl Plan {
@@ -777,6 +832,9 @@ impl Plan {
                 check(branch, count, branch)?;
             }
         }
+        for branch in cut_branches(self.cuts) {
+            check(branch, COMBOS, "cuts")?;
+        }
         for field in &self.projections {
             let Some(index) = &field.index_branch else {
                 check(&field.branch, COMBOS, &field.slot)?;
@@ -804,6 +862,9 @@ impl Plan {
             branches.extend(field.index_branch.as_deref());
         }
         branches.extend(self.fields.iter().filter_map(|field| field.branch()));
+        for branch in cut_branches(self.cuts) {
+            branches.insert(branch);
+        }
         branches.into_iter().map(str::to_owned).collect()
     }
 
@@ -816,16 +877,19 @@ impl Plan {
     }
 }
 
-/// Flatten a GlueX Analysis Tree into a lazy laddu Dataset with one row per combination.
+/// Flatten a GlueX Analysis Tree into a lazy laddu Dataset with one row per
+/// passing combination. Omit cuts to read every combination. The reader
+/// preserves source_entry, combo_index and shared hypothesis indices.
 #[pyfunction]
-#[pyo3(signature = (path, *, schema, tree = None))]
+#[pyo3(signature = (path, *, schema, tree = None, cuts = None))]
 pub(crate) fn read_analysis_tree(
     py: Python<'_>,
     path: PathBuf,
     schema: &AnalysisTreeSchema,
     tree: Option<&str>,
+    cuts: Option<&AnalysisTreeCuts>,
 ) -> PyResult<DatasetResult> {
-    analysis_tree_dataset(py, path, schema, tree, None)
+    analysis_tree_dataset(py, path, schema, tree, None, cuts.copied())
 }
 
 pub(super) fn analysis_tree_dataset(
@@ -834,6 +898,7 @@ pub(super) fn analysis_tree_dataset(
     schema: &AnalysisTreeSchema,
     tree: Option<&str>,
     generated_entries: Option<Vec<u64>>,
+    cuts: Option<AnalysisTreeCuts>,
 ) -> PyResult<DatasetResult> {
     let path = std::fs::canonicalize(&path)
         .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
@@ -867,7 +932,10 @@ pub(super) fn analysis_tree_dataset(
     } else {
         schema.p4s.clone()
     };
-    for required in [RUN, EVENT, COMBOS, BEAM_INDEX] {
+    for required in [RUN, EVENT, COMBOS, BEAM_INDEX]
+        .into_iter()
+        .chain(cut_branches(cuts))
+    {
         if !branches.contains(required) {
             return Err(invalid(format!(
                 "{} ({}): required Analysis Tree branch {required} is missing",
@@ -915,6 +983,7 @@ pub(super) fn analysis_tree_dataset(
         need_beam_count: branches.contains(BEAMS),
         target_z,
         generated_entries,
+        cuts,
     });
     plan.validate_counts(py, &root)?;
     drop(root);
@@ -958,7 +1027,7 @@ impl BatchFactory {
         }
         Ok(AnalysisBatches {
             plan: Arc::clone(&self.0),
-            scan: Some(TreeScan::new(root, self.0.selected_branches())),
+            scan: Some(TreeScan::new(root, self.0.selected_branches()).with_cuts(self.0.cuts)),
             entry: 0,
             pending: Vec::new().into_iter(),
             chunk_size: chunk_size.unwrap_or(4096).max(1),
@@ -1002,7 +1071,11 @@ fn shared_index(indices: &Bound<'_, PyAny>, combo: usize, limit: Option<usize>) 
 
 fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult<Vec<Row>> {
     let n = entry.value(COMBOS)?.extract::<u32>()? as usize;
-    if n == 0 {
+    let combos = match entry.combos {
+        Some(indices) => Either::Left(indices.iter().copied()),
+        None => Either::Right(0..n),
+    };
+    if combos.len() == 0 {
         return Ok(Vec::new());
     }
     let beam_indices = entry.array(BEAM_INDEX, n, "combinations")?;
@@ -1012,8 +1085,8 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
         .transpose()?;
     let run = entry.value(RUN)?.extract()?;
     let event = entry.value(EVENT)?.extract()?;
-    let mut rows = Vec::with_capacity(n);
-    for combo in 0..n {
+    let mut rows = Vec::with_capacity(combos.len());
+    for combo in combos {
         let beam = shared_index(&beam_indices, combo, beams)
             .map_err(|error| invalid(format!("{BEAM_INDEX}: {error}")))?;
         rows.push(Row {
@@ -1038,7 +1111,8 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
                 (entry.array(&field.branch, n, "combinations")?, None)
             };
             let len = values.len()?;
-            for (combo, row) in rows.iter_mut().enumerate() {
+            for row in &mut rows {
+                let combo = row.combo as usize;
                 let index = match &indices {
                     Some(indices) => shared_index(indices, combo, Some(len))? as usize,
                     None => combo,
@@ -1075,14 +1149,15 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
             FitChi2 | RfTime => {
                 let name = if *field == FitChi2 { CHI2 } else { RF };
                 let values = entry.array(name, n, "combinations")?;
-                for (combo, row) in rows.iter_mut().enumerate() {
-                    row.scalars.push(values.get_item(combo)?.extract()?);
+                for row in &mut rows {
+                    row.scalars
+                        .push(values.get_item(row.combo as usize)?.extract()?);
                 }
             }
             FitNdf => {
                 let values = entry.array(NDF, n, "combinations")?;
-                for (combo, row) in rows.iter_mut().enumerate() {
-                    row.ndf = values.get_item(combo)?.extract()?;
+                for row in &mut rows {
+                    row.ndf = values.get_item(row.combo as usize)?.extract()?;
                 }
             }
             BeamTime | BeamPosition => {

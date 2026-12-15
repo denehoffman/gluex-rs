@@ -2,9 +2,9 @@
 pub(crate) mod io {
     #[pymodule_export]
     use super::super::analysis_tree::{
-        AnalysisTreeInspection, AnalysisTreeKinematics, AnalysisTreeP4, AnalysisTreeParticle,
-        AnalysisTreeScalar, AnalysisTreeSchema, AnalysisTreeStandardField, AnalysisTreeX4,
-        inspect_tree, read_analysis_tree,
+        AnalysisTreeCuts, AnalysisTreeInspection, AnalysisTreeKinematics, AnalysisTreeP4,
+        AnalysisTreeParticle, AnalysisTreeScalar, AnalysisTreeSchema, AnalysisTreeStandardField,
+        AnalysisTreeX4, inspect_tree, read_analysis_tree,
     };
 
     #[pymodule_export]

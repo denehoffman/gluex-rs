@@ -5,6 +5,8 @@ use std::{
 
 use pyo3::{exceptions::PyValueError, ffi::c_str, prelude::*, sync::PyOnceLock, types::PyDict};
 
+use super::analysis_tree::AnalysisTreeCuts;
+
 const ENTRIES_PER_READ: u64 = 1024;
 
 pub(super) fn invalid(message: impl Into<String>) -> PyErr {
@@ -158,8 +160,33 @@ impl RootTree {
             .extract()
     }
 
-    fn read_block(&self, py: Python<'_>, branches: &[String], start: u64) -> PyResult<Py<PyDict>> {
+    fn read_block(
+        &self,
+        py: Python<'_>,
+        branches: &[String],
+        start: u64,
+        cuts: Option<AnalysisTreeCuts>,
+    ) -> PyResult<TreeBlock> {
         let stop = start.saturating_add(ENTRIES_PER_READ).min(self.entries);
+        if let Some(cuts) = cuts {
+            let (arrays, combos) = analysis_root(py)?
+                .call_method1(
+                    "read_with_cuts",
+                    (
+                        self.tree.bind(py),
+                        branches,
+                        (start, stop),
+                        cuts.max_chi2_ndf,
+                        cuts.fitted_beam_energy,
+                    ),
+                )?
+                .extract()?;
+            return Ok(TreeBlock {
+                start,
+                arrays,
+                combos: Some(combos),
+            });
+        }
         let options = PyDict::new(py);
         options.set_item("entry_start", start)?;
         options.set_item("entry_stop", stop)?;
@@ -169,14 +196,26 @@ impl RootTree {
             .tree
             .bind(py)
             .call_method("arrays", (branches,), Some(&options))?;
-        Ok(arrays.cast_into::<PyDict>()?.unbind())
+        Ok(TreeBlock {
+            start,
+            arrays: arrays.cast_into::<PyDict>()?.unbind(),
+            combos: None,
+        })
     }
+}
+
+struct TreeBlock {
+    start: u64,
+    arrays: Py<PyDict>,
+    // Original combo indices per entry. None means every combo is retained.
+    combos: Option<Vec<Vec<usize>>>,
 }
 
 pub(super) struct TreeScan {
     root: RootTree,
     branches: Vec<String>,
-    block: Option<(u64, Py<PyDict>)>,
+    block: Option<TreeBlock>,
+    cuts: Option<AnalysisTreeCuts>,
 }
 
 impl TreeScan {
@@ -185,7 +224,13 @@ impl TreeScan {
             root,
             branches,
             block: None,
+            cuts: None,
         }
+    }
+
+    pub(super) fn with_cuts(mut self, cuts: Option<AnalysisTreeCuts>) -> Self {
+        self.cuts = cuts;
+        self
     }
 
     pub(super) fn entry<'a, 'py>(
@@ -195,18 +240,26 @@ impl TreeScan {
     ) -> PyResult<Entry<'a, 'py>> {
         let offset = (entry % ENTRIES_PER_READ) as usize;
         let start = entry - offset as u64;
-        if self
-            .block
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != start)
-        {
+        if self.block.as_ref().is_none_or(|block| block.start != start) {
             self.block = None;
-            self.block = Some((start, self.root.read_block(py, &self.branches, start)?));
+            self.block = Some(self.root.read_block(py, &self.branches, start, self.cuts)?);
         }
-        let (_, arrays) = self.block.as_ref().expect("block loaded above");
+        let block = self.block.as_ref().expect("block loaded above");
+        let combos = match &block.combos {
+            Some(indices) => Some(
+                indices
+                    .get(offset)
+                    .ok_or_else(|| {
+                        invalid(format!("missing combination selection for entry {entry}"))
+                    })?
+                    .as_slice(),
+            ),
+            None => None,
+        };
         Ok(Entry {
-            arrays: arrays.bind(py),
+            arrays: block.arrays.bind(py),
             offset,
+            combos,
         })
     }
 }
@@ -214,6 +267,7 @@ impl TreeScan {
 pub(super) struct Entry<'a, 'py> {
     arrays: &'a Bound<'py, PyDict>,
     offset: usize,
+    pub(super) combos: Option<&'a [usize]>,
 }
 
 impl<'py> Entry<'_, 'py> {

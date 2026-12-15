@@ -209,6 +209,46 @@ data.write_to(laddu.ParquetSink("analysis.parquet"))
 
 The factory checks particle positions, species, and parent links against the tree metadata. It projects the beam and detected final particles, using fitted four-vectors by default. Pass `kinematics=gluex.io.AnalysisTreeKinematics.Measured` for measured four-vectors. Every projected slot must supply the chosen source. You can reuse the schema across files from the same reaction. The reader resolves the branches against each file's metadata.
 
+### Selecting combinations while reading
+
+Pass `cuts=` to keep only combinations that satisfy every requested cut.
+Omit it to read all combinations. The reader skips decoding the remaining
+particle vectors for entries where no combination passes.
+
+```python
+cuts = gluex.io.AnalysisTreeCuts(
+    max_chi2_ndf=50.0,
+    fitted_beam_energy=(8.2, 8.8),
+)
+data = gluex.io.read_analysis_tree("analysis.root", schema=schema, cuts=cuts)
+data.write_to(laddu.ParquetSink("selected.parquet"))
+```
+
+You can also request either cut on its own. Supply at least one when
+constructing `AnalysisTreeCuts`.
+
+```python
+quality = gluex.io.AnalysisTreeCuts(max_chi2_ndf=20.0)
+energy = gluex.io.AnalysisTreeCuts(fitted_beam_energy=(8.2, 8.8))
+```
+
+| Keyword | Selection |
+| --- | --- |
+| `max_chi2_ndf` | Require positive `NDF_KinFit`, nonnegative `ChiSq_KinFit` and a finite χ²/NDF strictly below the limit. |
+| `fitted_beam_energy` | Require the energy of `ComboBeam__P4_KinFit` in the given interval in GeV, including both endpoints. |
+
+Each cut reads its own inputs even if the schema omits them. The schema
+still controls the output. For instance, the energy cut uses the fitted
+beam even when you project only the measured beam.
+
+Surviving combinations keep their original order, `source_entry`,
+`combo_index` and `beam_index`. If only combo 2 of an event passes, its
+output row still has `combo_index=2` and points to the same shared beam
+and particle measurements. If several combinations pass, all survive.
+You can apply [hybrid accidental subtraction](selection.md) afterwards.
+
+### Explicit projections
+
 Use an explicit schema for trees without reaction metadata or to mix measured and fitted four-vectors in one projection. Inspect the tree to see which fields it supplies.
 
 ```python
@@ -226,7 +266,7 @@ data = gluex.io.read_analysis_tree("analysis.root", schema=schema)
 data.write_to(laddu.ParquetSink("analysis.parquet"))
 ```
 
-If a file contains multiple TTrees, pass `tree=` to select one. The reader loads projected branches in blocks of tree entries and streams one row per stored combination, in tree-entry and combination order. It uses each combination's indices to look up shared measured vectors. Each row carries exact integer `run_number`, `event_number`, `source_entry`, `combo_index`, and `beam_index` columns. The zero-based source entry identifies the parent event within the input file and tree.
+If a file contains multiple TTrees, pass `tree=` to select one. The reader loads projected branches in blocks of tree entries and streams one row per selected combination in the original tree-entry and combination order. It uses each combination's indices to look up shared measured vectors. Each row carries exact integer `run_number`, `event_number`, `source_entry`, `combo_index`, and `beam_index` columns. The zero-based source entry identifies the parent event within the input file and tree.
 
 The schema includes available standard fields by default, including fit χ² and NDF, measured RF and beam timing, measured beam position and energy, and target-center Z. The `BeamEnergy` field gives `beam_energy_measured` even if the schema uses a fitted beam four-vector. Inspect `tree.available_standard_fields` to see what the file supplies. Pass an explicit list of `AnalysisTreeStandardField` values to `standard_fields=` to select a subset. [Accidental subtraction](selection.md)
 
