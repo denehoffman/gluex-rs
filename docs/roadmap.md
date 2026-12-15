@@ -167,7 +167,7 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 Defer config generation, starting parameters, and local and distributed launch
 scripts beyond 0.4.0. Revisit the Python API after working through native
 PAWIAN fits that exercise reflectivity, decay dynamics, and parameters shared
-across channels. [PAWIAN event I/O](format-io.md) remains available through
+across channels. [PAWIAN event I/O](format-io.md#pawian-events) remains available through
 `gluex.io`.
 
 ### 8. AmpTools event I/O
@@ -445,7 +445,7 @@ outputs = plan.run(config, output_dir=output_dir)
 
 | Difficulty | Area | Finding from source inspection | Proposed check and fix |
 | --- | --- | --- | --- |
-| Small | `gluex.io` | **Pawian accepts some nonfinite momentum inputs.** The initial-state check validates total energy, but `NaN` in a spatial component can make an ordered comparison false. The reader also parses arbitrary floating-point weights. | **Implemented.** The reader rejects nonfinite weights and four-vector components with the file, zero-based event index, and field. Tests cover `NaN` and both infinities in both momentum orders and preserve finite signed weights. [Event I/O guide](format-io.md) |
+| Small | `gluex.io` | **PAWIAN output could drop weights or contain nonfinite fields.** | **Implemented.** Require an explicit choice to write or discard non-unit weights. Check finite weights and four-vector components on input and output, including after unit conversion. Infer the output order from the dataset or use explicit names. [PAWIAN event I/O](format-io.md#pawian-events) |
 | Medium | `gluex.io` | **Pawian reads the whole file even when asked for small batches.** The previous reader materialized the tokens and all events before yielding a batch. | **Implemented.** Decode one source batch at a time from a buffered file. Tests cover bounded reads on a long line, records that span lines, signed weights, and deferred errors. Streaming and conversion use the existing Python entry points. [Event I/O guide](format-io.md) |
 | Medium | `gluex.io` | **FSRoot export required two final-state vectors to calculate `s23`.** | **Implemented.** Remove the precomputed `s12` and `s23` branches and support final states with one or more particles. Python round-trip tests check the branch schema for one- and two-particle final states. [Event I/O guide](format-io.md) |
 | Large | `gluex.io` | **The FSRoot sink buffered the full dataset.** | **Implemented.** The native writer hands one batch at a time to oxyroot and publishes each file atomically after finalization. Regression tests exercise disk writes before finalization, row order and branch values, and cleanup after cancellation and writer errors. [Event I/O guide](format-io.md) |
