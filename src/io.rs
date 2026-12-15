@@ -7,6 +7,7 @@
 
 use std::{
     cell::RefCell,
+    collections::{BTreeSet, HashSet},
     fs::File,
     io::{BufRead, BufReader, BufWriter, Write},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -178,6 +179,20 @@ impl<'a> RootRead<'a> {
             );
         }
         self.column(name, decode_branch::<T>(branch))
+    }
+
+    fn fsroot_scalar(self, name: &str) -> LadduDataResult<RootColumn<'a, f64>> {
+        let branch = self.branch(name)?;
+        match branch.item_type_name().as_str() {
+            "float" | "Float_t" | "f32" => {
+                self.column(name, decode_branch::<f32>(branch).map(|v| v.map(f64::from)))
+            }
+            "double" | "Double_t" | "f64" => self.column(name, decode_branch::<f64>(branch)),
+            actual => Err(self.branch_error(
+                name,
+                format_args!("expected Float_t or Double_t, found {actual}"),
+            )),
+        }
     }
 
     fn particle_count(self) -> LadduDataResult<RootColumn<'a, i32>> {
@@ -619,49 +634,218 @@ fn names_for(final_names: &[String]) -> Vec<String> {
     result
 }
 
+const FSROOT_COMPONENTS: [&str; 4] = ["EnP", "PxP", "PyP", "PzP"];
+
+fn fsroot_slot<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    let field = name.strip_prefix(prefix)?;
+    let slot = FSROOT_COMPONENTS
+        .iter()
+        .find_map(|key| field.strip_prefix(key))?;
+    // FSRoot also labels daughters (e.g. P3a) and other derived four-vectors.
+    (slot == "B" || (!slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit()))).then_some(slot)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FsRootLayout {
+    pub(crate) tree: String,
+    pub(crate) prefix: String,
+    pub(crate) final_state_names: Option<Vec<String>>,
+    pub(crate) weight_branch: Option<String>,
+}
+
+impl Default for FsRootLayout {
+    fn default() -> Self {
+        Self {
+            tree: "nt".into(),
+            prefix: String::new(),
+            final_state_names: None,
+            weight_branch: None,
+        }
+    }
+}
+
+impl FsRootLayout {
+    pub(crate) fn source(self, path: PathBuf) -> FsRootSource {
+        FsRootSource { path, layout: self }
+    }
+
+    pub(crate) fn sink(self, path: PathBuf) -> FsRootSink {
+        FsRootSink {
+            path,
+            layout: self,
+            writing: None,
+        }
+    }
+
+    pub(crate) fn weight_name(&self) -> Result<&str, String> {
+        let name = self.weight_branch.as_deref().unwrap_or("weight");
+        if name.trim().is_empty() || fsroot_slot(name, &self.prefix).is_some() {
+            return Err(format!(
+                "expected a separate nonempty FSRoot weight branch, got {name:?}"
+            ));
+        }
+        Ok(name)
+    }
+
+    fn input_count(&self, input: RootRead<'_>, weight: &str) -> LadduDataResult<usize> {
+        let mut used = HashSet::new();
+        let mut slots = BTreeSet::new();
+        for branch in input.tree.branches() {
+            let name = branch.name();
+            let slot = fsroot_slot(name, &self.prefix);
+            if (slot.is_some() || name == weight) && !used.insert(name) {
+                return Err(input.branch_error(name, "duplicate branch name"));
+            }
+            let Some(slot) = slot else { continue };
+            if slot == "B" {
+                continue;
+            }
+            let index = slot
+                .parse::<usize>()
+                .ok()
+                .filter(|_| !slot.starts_with('0'))
+                .ok_or_else(|| {
+                    input.branch_error(name, "expected a final-state index starting at 1")
+                })?;
+            slots.insert(index);
+        }
+        let error = |message| root_error(input.path, input.tree_name, message);
+        if slots.is_empty() {
+            return Err(error(format!(
+                "no numbered FSRoot final-state branches with prefix {:?}",
+                self.prefix
+            )));
+        }
+        for (expected, &found) in (1..).zip(&slots) {
+            if found != expected {
+                return Err(error(format!(
+                    "missing FSRoot particle P{expected} before P{found}"
+                )));
+            }
+        }
+        if let Some(names) = &self.final_state_names
+            && names.len() != slots.len()
+        {
+            return Err(error(format!(
+                "final_state_names has {} names, found {} FSRoot particles",
+                names.len(),
+                slots.len()
+            )));
+        }
+        Ok(slots.len())
+    }
+
+    fn output_names(&self, schema: &Schema) -> LadduDataResult<Vec<String>> {
+        if let Some(names) = &self.final_state_names {
+            if names.is_empty() {
+                return Err(sink_error(
+                    "FSRoot requires at least one final-state vector",
+                ));
+            }
+            return Ok(names.clone());
+        }
+        let names = schema
+            .p4s()
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|name| !matches!(*name, "beam" | "target"))
+            .collect::<Vec<&str>>();
+        let numbered = FinalStateSpec::Count(names.len()).names();
+        if !names.is_empty() && numbered.iter().all(|name| schema.p4_index(name).is_some()) {
+            return Ok(numbered);
+        }
+        if let [name] = names.as_slice()
+            && !name.strip_prefix("final_").is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+            })
+        {
+            return Ok(vec![(*name).to_owned()]);
+        }
+        Err(sink_error(
+            "cannot infer the ordered FSRoot final state. Supply final_state_names",
+        ))
+    }
+}
+
+struct FsRootColumns<'a> {
+    schema: Arc<Schema>,
+    entries: usize,
+    beam: [RootColumn<'a, f64>; 4],
+    momenta: Vec<[RootColumn<'a, f64>; 4]>,
+    weights: Option<RootColumn<'a, f64>>,
+}
+
 /// ROOT source for FSRoot scalar-branch trees.
 #[derive(Clone, Debug)]
 pub struct FsRootSource {
     path: PathBuf,
-    tree: String,
-    final_state_names: Vec<String>,
-    prefix: String,
-    weight_branch: String,
+    layout: FsRootLayout,
 }
 
 impl FsRootSource {
-    /// Construct a source with a particle count or ordered final-state names.
-    pub fn new(path: impl Into<PathBuf>, final_state: impl Into<FinalStateSpec>) -> Self {
-        let final_state_names = final_state.into().names();
-        Self {
-            path: path.into(),
-            tree: "nt".into(),
-            final_state_names,
-            prefix: String::new(),
-            weight_branch: "weight".into(),
-        }
+    /// Infer consecutive final-state slots from the tree's branch names.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        FsRootLayout::default().source(path.into())
+    }
+    /// Name each numbered particle in order, starting at P1.
+    pub fn with_final_state_names(mut self, names: Vec<String>) -> Self {
+        self.layout.final_state_names = Some(names);
+        self
     }
     /// Select a ROOT tree.
     pub fn with_tree(mut self, tree: impl Into<String>) -> Self {
-        self.tree = tree.into();
+        self.layout.tree = tree.into();
         self
     }
     /// Prefix all four-momentum branch names.
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.prefix = prefix.into();
+        self.layout.prefix = prefix.into();
         self
     }
-    /// Select the weight branch name.
+    /// Require the named weight branch. By default, use `weight` when present.
     pub fn with_weight_branch(mut self, branch: impl Into<String>) -> Self {
-        self.weight_branch = branch.into();
+        self.layout.weight_branch = Some(branch.into());
         self
     }
-    fn schema_for_tree(&self, tree: &ReaderTree) -> LadduDataResult<Arc<Schema>> {
-        Ok(Arc::new(Schema::new(
-            names_for(&self.final_state_names),
+
+    fn columns<'a>(&'a self, tree: &'a ReaderTree) -> LadduDataResult<FsRootColumns<'a>> {
+        let input = RootRead {
+            path: &self.path,
+            tree_name: &self.layout.tree,
+            tree,
+            entries: root_entry_count(&self.path, &self.layout.tree, tree)?,
+        };
+        let weight = self.layout.weight_name().map_err(source_error)?;
+        let count = self.layout.input_count(input, weight)?;
+        let weights = (self.layout.weight_branch.is_some() || tree.branch(weight).is_some())
+            .then(|| input.fsroot_scalar(weight))
+            .transpose()?;
+        let components = |suffix: &str| {
+            p4_components(FSROOT_COMPONENTS.map(|component| {
+                input.fsroot_scalar(&format!("{}{component}{suffix}", self.layout.prefix))
+            }))
+        };
+        let beam = components("B")?;
+        let momenta = (1..=count)
+            .map(|index| components(&index.to_string()))
+            .collect::<LadduDataResult<Vec<_>>>()?;
+        let names = self
+            .layout
+            .final_state_names
+            .clone()
+            .unwrap_or_else(|| FinalStateSpec::Count(count).names());
+        let schema = Arc::new(Schema::new(
+            names_for(&names),
             Vec::<String>::new(),
-            tree.branch(&self.weight_branch).is_some(),
-        )?))
+            weights.is_some(),
+        )?);
+        Ok(FsRootColumns {
+            schema,
+            entries: input.entries,
+            beam,
+            momenta,
+            weights,
+        })
     }
 
     fn read_batches(
@@ -669,36 +853,20 @@ impl FsRootSource {
         chunk_size: Option<usize>,
         output: &SyncSender<EventBatch>,
     ) -> LadduDataResult<()> {
-        let tree = open_tree(&self.path, &self.tree)?;
-        let input = RootRead {
-            path: &self.path,
-            tree_name: &self.tree,
-            tree: &tree,
-            entries: root_entry_count(&self.path, &self.tree, &tree)?,
-        };
-        let schema = self.schema_for_tree(&tree)?;
-        let scalar =
-            |name: &str| input.scalar::<f64>(name, "Double_t", &["double", "Double_t", "f64"]);
-        let mut columns = std::iter::once("PB".to_owned())
-            .chain((1..=self.final_state_names.len()).map(|index| format!("P{index}")))
-            .map(|suffix| {
-                p4_components(
-                    ["En", "Px", "Py", "Pz"]
-                        .map(|component| scalar(&format!("{}{component}{suffix}", self.prefix))),
-                )
-            })
-            .collect::<LadduDataResult<Vec<_>>>()?;
-        let mut weights = schema
-            .has_weight()
-            .then(|| scalar(&self.weight_branch))
-            .transpose()?;
+        let tree = open_tree(&self.path, &self.layout.tree)?;
+        let FsRootColumns {
+            schema,
+            entries,
+            mut beam,
+            mut momenta,
+            mut weights,
+        } = self.columns(&tree)?;
         let target = RealVec4::new(proton_mass(), 0.0, 0.0, 0.0);
-        send_root_batches(&schema, input.entries, chunk_size, output, |row| {
-            let mut p4s = Vec::with_capacity(columns.len() + 1);
-            let mut momenta = columns.iter_mut();
-            p4s.push(root_p4(momenta.next().unwrap(), row)?);
+        send_root_batches(&schema, entries, chunk_size, output, |row| {
+            let mut p4s = Vec::with_capacity(momenta.len() + 2);
+            p4s.push(root_p4(&mut beam, row)?);
             p4s.push(target);
-            for column in momenta {
+            for column in &mut momenta {
                 p4s.push(root_p4(column, row)?);
             }
             Ok(match &mut weights {
@@ -711,7 +879,8 @@ impl FsRootSource {
 
 impl EventSource for FsRootSource {
     fn schema(&self) -> LadduDataResult<Arc<Schema>> {
-        self.schema_for_tree(&open_tree(&self.path, &self.tree)?)
+        let tree = open_tree(&self.path, &self.layout.tree)?;
+        Ok(self.columns(&tree)?.schema)
     }
     fn capabilities(&self) -> SourceCapabilities {
         SourceCapabilities {
@@ -721,12 +890,14 @@ impl EventSource for FsRootSource {
         }
     }
     fn num_events(&self) -> LadduDataResult<Option<u64>> {
-        let tree = open_tree(&self.path, &self.tree)?;
-        Ok(Some(root_entry_count(&self.path, &self.tree, &tree)? as u64))
+        let tree = open_tree(&self.path, &self.layout.tree)?;
+        Ok(Some(
+            root_entry_count(&self.path, &self.layout.tree, &tree)? as u64,
+        ))
     }
     fn batches(&self, plan: ReadPlan) -> LadduDataResult<EventBatchIter> {
         let source = self.clone();
-        root_batches(&self.path, &self.tree, move |output| {
+        root_batches(&self.path, &self.layout.tree, move |output| {
             source.read_batches(plan.chunk_size, output)
         })
     }
@@ -1250,10 +1421,7 @@ impl EventSink for PawianSink {
 /// FSRoot scalar-branch ROOT sink.
 pub struct FsRootSink {
     path: PathBuf,
-    tree: String,
-    final_state_names: Vec<String>,
-    prefix: String,
-    weight_branch: String,
+    layout: FsRootLayout,
     writing: Option<FsRootWrite>,
 }
 
@@ -1274,31 +1442,28 @@ impl FsRootWrite {
 }
 
 impl FsRootSink {
-    /// Construct a sink with a particle count or ordered final-state names.
-    pub fn new(path: impl Into<PathBuf>, final_state: impl Into<FinalStateSpec>) -> Self {
-        let final_state_names = final_state.into().names();
-        Self {
-            path: path.into(),
-            tree: "nt".into(),
-            final_state_names,
-            prefix: String::new(),
-            weight_branch: "weight".into(),
-            writing: None,
-        }
+    /// Infer the final state from numbered columns or a single named particle.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        FsRootLayout::default().sink(path.into())
+    }
+    /// Choose and order the four-vectors to write as P1, P2, and so on.
+    pub fn with_final_state_names(mut self, names: Vec<String>) -> Self {
+        self.layout.final_state_names = Some(names);
+        self
     }
     /// Select the output tree name.
     pub fn with_tree(mut self, tree: impl Into<String>) -> Self {
-        self.tree = tree.into();
+        self.layout.tree = tree.into();
         self
     }
     /// Prefix momentum branch names.
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.prefix = prefix.into();
+        self.layout.prefix = prefix.into();
         self
     }
     /// Select the weight branch name.
     pub fn with_weight_branch(mut self, name: impl Into<String>) -> Self {
-        self.weight_branch = name.into();
+        self.layout.weight_branch = Some(name.into());
         self
     }
 }
@@ -1308,13 +1473,10 @@ impl EventSink for FsRootSink {
         if self.writing.is_some() {
             return Err(sink_error("FSRoot sink has already begun"));
         }
-        if self.final_state_names.is_empty() {
-            return Err(sink_error(
-                "FSRoot requires at least one final-state vector",
-            ));
-        }
+        let weight_branch = self.layout.weight_name().map_err(sink_error)?.to_owned();
+        let names = self.layout.output_names(&schema)?;
         let indices = std::iter::once("beam")
-            .chain(self.final_state_names.iter().map(String::as_str))
+            .chain(names.iter().map(String::as_str))
             .map(|name| {
                 schema
                     .p4_index(name)
@@ -1325,11 +1487,8 @@ impl EventSink for FsRootSink {
             .map_err(sink_error)?
             .into_temp_path();
         let (batches, incoming) = mpsc::sync_channel(0);
-        let (tree, prefix, weight_branch) = (
-            self.tree.clone(),
-            self.prefix.clone(),
-            self.weight_branch.clone(),
-        );
+        let tree = self.layout.tree.clone();
+        let prefix = self.layout.prefix.clone();
         let worker = thread::Builder::new()
             .name("gluex-fsroot-writer".into())
             .spawn(move || {
@@ -1420,11 +1579,11 @@ fn write_fsroot_tree(
     }));
     for (part, &index) in indices.iter().enumerate() {
         let suffix = if part == 0 {
-            "PB".to_owned()
+            "B".to_owned()
         } else {
-            format!("P{part}")
+            part.to_string()
         };
-        for (component, field) in ["En", "Px", "Py", "Pz"].into_iter().enumerate() {
+        for (component, field) in FSROOT_COMPONENTS.into_iter().enumerate() {
             let row = Rc::clone(&current_row);
             let values = std::iter::from_fn(move || {
                 row.borrow()
@@ -1604,15 +1763,51 @@ mod tests {
     fn fsroot_round_trip_uses_double_scalar_branches() -> LadduDataResult<()> {
         let dir = tempfile::tempdir().map_err(sink_error)?;
         let path = dir.path().join("events.root");
-        example()?.write_to(&mut FsRootSink::new(
-            &path,
-            vec!["final_1".into(), "final_2".into()],
-        ))?;
-        let source = FsRootSource::new(&path, vec!["final_1".into(), "final_2".into()]);
+        example()?.write_to(&mut FsRootSink::new(&path))?;
+        let tree = open_tree(&path, "nt")?;
+        assert!(
+            tree.branches()
+                .all(|branch| branch.item_type_name() == "double")
+        );
+        let source = FsRootSource::new(&path);
         let batch = source.batches(ReadPlan::default())?.next().unwrap()?;
         let event = batch.iter().next().unwrap();
         assert!((event.p4(0).e() - 5.0).abs() < 1e-10);
         assert!((event.weight() - 1.5).abs() < 1e-10);
+        Ok(())
+    }
+
+    #[test]
+    fn fsroot_rejects_duplicate_branches_and_weight_collisions() -> LadduDataResult<()> {
+        let dir = tempfile::tempdir().map_err(sink_error)?;
+        let path = dir.path().join("duplicate.root");
+        for duplicate in ["weight", "EnP1"] {
+            let mut file = RootFile::create(&path).map_err(sink_error)?;
+            let mut tree = WriterTree::new("nt");
+            for suffix in ["B", "1"] {
+                for component in FSROOT_COMPONENTS {
+                    tree.new_branch(format!("{component}{suffix}"), [1.0_f32].into_iter());
+                }
+            }
+            tree.new_branch("weight", [-0.5_f64].into_iter());
+            tree.new_branch(duplicate, [2.5_f64].into_iter());
+            tree.write(&mut file).map_err(sink_error)?;
+            file.close().map_err(sink_error)?;
+            drop(file);
+            let error = FsRootSource::new(&path).schema().unwrap_err().to_string();
+            assert!(
+                error.contains(duplicate) && error.contains("duplicate branch name"),
+                "{error}"
+            );
+        }
+
+        let before = std::fs::read(&path).map_err(sink_error)?;
+        let mut sink = FsRootSink::new(&path)
+            .with_prefix("K")
+            .with_weight_branch("KEnP1");
+        let error = example()?.write_to(&mut sink).unwrap_err();
+        assert!(error.to_string().contains("KEnP1"));
+        assert_eq!(std::fs::read(&path).map_err(sink_error)?, before);
         Ok(())
     }
 
@@ -1644,7 +1839,7 @@ mod tests {
         };
         let first = make_batch(1..8193)?;
         let second = make_batch(8193..8197)?;
-        let mut sink = FsRootSink::new(&path, 1);
+        let mut sink = FsRootSink::new(&path);
         sink.begin(Arc::clone(&schema), WritePlan::default())?;
         sink.write_batch(&first)?;
         // The second handoff waits until the writer has consumed the first batch.
@@ -1696,7 +1891,7 @@ mod tests {
         let dir = tempfile::tempdir().map_err(sink_error)?;
         let path = dir.path().join("events.root");
         std::fs::write(&path, b"previous output").map_err(sink_error)?;
-        let mut sink = FsRootSink::new(&path, 2).with_tree("invalid/tree");
+        let mut sink = FsRootSink::new(&path).with_tree("invalid/tree");
         let error = example()?.write_to(&mut sink).unwrap_err();
         assert!(error.to_string().contains("invalid/tree"), "{error}");
         assert_eq!(
@@ -1805,7 +2000,7 @@ mod tests {
             tree.write(&mut file).map_err(sink_error)?;
             file.close().map_err(sink_error)?;
             drop(file);
-            let source = FsRootSource::new(&path, 1);
+            let source = FsRootSource::new(&path);
             let mut batches = source.batches(ReadPlan::default())?;
             let first = batches.next().unwrap();
             if short_weight {

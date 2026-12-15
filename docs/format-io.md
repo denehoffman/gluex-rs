@@ -8,7 +8,7 @@ import gluex
 data = gluex.io.read_pawian(
     "events.dat", particles=3, weights=True, polarization=True,
 )
-result = gluex.io.write_fsroot(data, "events.root", particles=3)
+result = gluex.io.write_fsroot(data, "events.root")
 print(result.paths, result.events)
 ```
 
@@ -18,7 +18,7 @@ For repeated conversions, construct a reusable laddu format specification. These
 import laddu
 
 pawian = gluex.io.pawian_format(particles=3, weights=True)
-fsroot = gluex.io.fsroot_format(particles=3, prefix="kin_")
+fsroot = gluex.io.fsroot_format(prefix="K")
 result = laddu.io.convert(
     "events.dat", "events.root", reader=pawian, writer=fsroot,
 )
@@ -26,23 +26,74 @@ data = fsroot.read("events.root", cache="streaming")
 data.write_to(gluex.io.pawian_sink("copy.dat", particles=3, weights=True))
 ```
 
-FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momentum and weight branches must be `Double_t`. AmpTools momentum and weight branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
+FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. AmpTools momentum and weight branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
 
-For FSRoot and Pawian, pass `final_state_names=` to set the column order or
+For Pawian, pass `final_state_names=` to set the column order or
 `particles=` to use `final_1`, `final_2`, and so on. When you supply both,
-their counts must agree. AmpTools infers the count from the file.
+their counts must agree. AmpTools and FSRoot infer the count from the file.
 
 FSRoot and AmpTools readers assemble batches of up to 4,096 events and honor smaller `chunk_size=` values passed to `data.batches()`. Use `cache="streaming"` to consume batches directly. Each branch used by the reader must agree with the tree's entry count. AmpTools also checks each final-state array against `NumFinalState` for the same entry. An absent default weight branch gives every event unit weight. Errors identify the file, tree, branch, and affected zero-based entry when known.
-
-FSRoot export writes the beam four-vector, one or more final-state four-vectors, and the weight. In FSRoot, calculate squared invariant masses from the four-vectors using expressions like `MASS2(1,2)` for the first two final-state particles.
-
-The FSRoot writer processes one batch at a time, and oxyroot retains basket buffers and metadata. Set `chunk_size=` on `write_fsroot()` or `fsroot_sink()` to control the number of events passed in each batch.
 
 The AmpTools, FSRoot, Pawian, and HDDM sinks write to temporary files beside their destinations and publish each file atomically after finalization. On failure or cancellation, the sink discards the temporary file and leaves the destination as it was.
 
 Pawian accepts finite signed weights. For a nonfinite weight or four-momentum component, the reader reports the file, zero-based event index, and field. Momentum errors also name the final-state slot.
 
 The Pawian reader decodes successive batches of up to 4,096 events and honors smaller requested batch sizes. Whitespace separates fields, so an event may span lines and a line may contain several events. Use `cache="streaming"` and pass `chunk_size=` to `data.batches()` to control the batches you consume. An incomplete or malformed event raises when the reader reaches its batch.
+
+## FSRoot events
+
+`gluex.io.read_fsroot()` looks for the beam (`PB`) and complete numbered
+four-vectors (`P1`, `P2`, …) in the selected tree. It uses branch names,
+so even an empty tree describes its final state. The default laddu columns
+are `beam`, `target`, `final_1`, `final_2`, and so on. The reader supplies a
+stationary proton target.
+
+```python
+data = gluex.io.read_fsroot("events.root")
+gluex.io.write_fsroot(data, "copy.root")
+```
+
+Use `prefix="K"` for a set of branches such as `KEnP1`, `KPxP1`, `KPyP1`
+and `KPzP1`. The prefix also applies to the beam. Other prefixes and
+daughter labels such as `P3a` and `P3b` do not add numbered particles.
+Missing components, gaps in the numbering and duplicate input branches
+used by the reader raise errors.
+
+```python
+fmt = gluex.io.fsroot_format(
+    final_state_names=["proton", "pi0"],
+    prefix="K",
+    weight_branch="sWeight",
+)
+data = fmt.read("weighted.root")
+fmt.write(data, "selected.root")
+```
+
+This labels `P1` as `proton` and `P2` as `pi0`. When reading, the list
+must cover every numbered particle. When writing, it selects and orders
+the columns to export. Without a list, the writer uses consecutive
+`final_1`, `final_2`, … columns in numeric order or a single named particle.
+Specify the list when the choice is ambiguous. The FSRoot functions no
+longer take `particles=`.
+
+By default the reader uses `weight` if present and unit weights otherwise.
+An explicit `weight_branch=` must exist, even when set to `"weight"`.
+The writer uses the same name and defaults to `weight`. Choose a name
+distinct from the momentum branches. The prefix never applies to weights.
+
+The reader accepts scalar `Float_t` and `Double_t` branches in the same tree.
+The writer uses `Double_t` for all momentum components and weights.
+[FSRoot tree conventions](https://github.com/remitche66/FSRoot/blob/8ade73a557abcdeb8a8b3507ab445819c0158e16/Documentation/FSRoot.tex#L127-L139)
+describe doubles as the usual precision. Use expressions such as `MASS2(1,2)`
+in FSRoot to compute squared invariant masses from the stored four-vectors.
+
+The FSRoot writer processes one batch at a time. Set `chunk_size=` on
+`write_fsroot()` or `fsroot_sink()` to control the batch size.
+
+Files written by ROOT 6.40 can contain `TStreamerInfo` version 10, which
+oxyroot 0.1.25 cannot read. If you encounter this metadata error, rewriting
+the scalar tree with uproot's `mktree()` preserves the branch precision
+and produces a compatible tree.
 
 ## AmpTools events
 

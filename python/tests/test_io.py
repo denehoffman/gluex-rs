@@ -97,6 +97,129 @@ def test_fsroot_dataset_round_trip(tmp_path, particles):
     np.testing.assert_allclose(data.weights(), [1.5])
 
 
+def _fsroot_tree(path, columns):
+    with uproot.recreate(path) as file:
+        tree = file.mktree("nt", {key: values.dtype for key, values in columns.items()})
+        if len(next(iter(columns.values()))):
+            tree.extend(columns)
+
+
+def _fsroot_vectors(*slots, prefix="", dtype=np.float64):
+    return {
+        f"{prefix}{component}P{slot}": np.array([index, index + 0.25], dtype=dtype)
+        for index, slot in enumerate(("B", *slots))
+        for component in ("En", "Px", "Py", "Pz")
+    }
+
+
+@pytest.mark.parametrize("momentum", [np.float32, np.float64])
+@pytest.mark.parametrize("weight", [np.float32, np.float64])
+def test_fsroot_float_and_double_branches(tmp_path, momentum, weight):
+    path = tmp_path / "mixed.root"
+    output = tmp_path / "output.root"
+    values = _fsroot_vectors("1", "2", dtype=momentum)
+    values["PxP1"] = np.array([1.0 + 2**-37, 0.25], dtype=np.float64)
+    values["sWeight"] = np.array([1.25, -0.5], dtype=weight)
+    _fsroot_tree(path, values)
+
+    fmt = gluex.io.fsroot_format(weight_branch="sWeight")
+    data = fmt.read(path)
+    assert data.p4_names() == ["beam", "target", "final_1", "final_2"]
+    np.testing.assert_array_equal(data.weights(), values["sWeight"])
+    with data.batches() as batches:
+        batch = next(iter(batches))
+        np.testing.assert_array_equal(batch.p4s["final_1"][:, 1], values["PxP1"])
+        np.testing.assert_array_equal(batch.p4s["final_2"][:, 0], values["EnP2"])
+    assert laddu.io.convert(path, output, reader=fmt, writer=fmt, chunk_size=1).events == 2
+    with uproot.open(output, handler=uproot.MemmapSource) as file:
+        assert set(file["nt"].typenames().values()) == {"double"}
+        np.testing.assert_array_equal(file["nt"]["sWeight"].array(library="np"), values["sWeight"])
+
+
+def test_fsroot_inference_uses_only_numbered_slots_with_selected_prefix(tmp_path):
+    path = tmp_path / "prefixed.root"
+    columns = _fsroot_vectors("2", "2a", "2b", "1", prefix="K")
+    columns.update(_fsroot_vectors("1", "2", "3", prefix="R"))
+    _fsroot_tree(path, columns)
+    fmt = gluex.io.fsroot_format(prefix="K")
+    data = fmt.read(path)
+    assert data.p4_names() == ["beam", "target", "final_1", "final_2"]
+    with data.batches() as batches:
+        batch = next(iter(batches))
+        np.testing.assert_array_equal(batch.p4s["final_1"][:, 0], columns["KEnP1"])
+        np.testing.assert_array_equal(batch.p4s["final_2"][:, 0], columns["KEnP2"])
+    with pytest.raises(laddu.LadduError, match=r"final_state_names.*1.*found 2"):
+        gluex.io.read_fsroot(path, prefix="K", final_state_names=["one"])
+
+    empty = tmp_path / "empty.root"
+    _fsroot_tree(empty, {key: col[:0] for key, col in _fsroot_vectors("1", prefix="K").items()})
+    restored = fmt.read(empty)
+    assert restored.p4_names() == ["beam", "target", "final_1"]
+    assert len(restored) == 0
+
+
+def test_fsroot_checks_complete_slots_and_scalar_types(tmp_path):
+    path = tmp_path / "invalid.root"
+    for slots, message in [((), "no numbered"), (("1", "3"), "missing FSRoot particle P2")]:
+        _fsroot_tree(path, _fsroot_vectors(*slots))
+        with pytest.raises(laddu.LadduError, match=message):
+            gluex.io.read_fsroot(path)
+    for missing in ["EnP2", "PxP1", "PzPB"]:
+        columns = _fsroot_vectors("1", "2")
+        del columns[missing]
+        _fsroot_tree(path, columns)
+        with pytest.raises(laddu.LadduError, match=rf"{missing}.*missing branch"):
+            gluex.io.read_fsroot(path)
+    for name in ["weight", "PyP1"]:
+        columns = _fsroot_vectors("1")
+        columns[name] = np.array([1, 2], dtype=np.int32)
+        _fsroot_tree(path, columns)
+        with pytest.raises(laddu.LadduError, match=rf"{name}.*Float_t or Double_t"):
+            gluex.io.read_fsroot(path)
+
+
+def test_fsroot_explicit_weight_must_exist_and_cannot_alias_momentum(tmp_path):
+    path = tmp_path / "input.root"
+    columns = _fsroot_vectors("1", prefix="K")
+    _fsroot_tree(path, columns)
+    np.testing.assert_array_equal(gluex.io.read_fsroot(path, prefix="K").weights(), [1.0, 1.0])
+    for name in ["weight", "sWeight"]:
+        with pytest.raises(laddu.LadduError, match=rf"{name}.*missing branch"):
+            gluex.io.read_fsroot(path, prefix="K", weight_branch=name)
+    columns["weight"] = np.array([-0.5, 1.25])
+    _fsroot_tree(path, columns)
+    np.testing.assert_array_equal(gluex.io.read_fsroot(path, prefix="K").weights(), columns["weight"])
+    with pytest.raises(laddu.LadduError, match=r"weigth.*missing branch"):
+        gluex.io.fsroot_format(prefix="K", weight_branch="weigth").read(path)
+    before = path.read_bytes()
+    for name in ["", "  ", "KEnP1", "KPxPB"]:
+        with pytest.raises(ValueError, match="separate nonempty FSRoot weight branch"):
+            gluex.io.write_fsroot(sample_dataset(), path, prefix="K", weight_branch=name)
+        with pytest.raises(ValueError, match="separate nonempty FSRoot weight branch"):
+            gluex.io.read_fsroot(path, prefix="K", weight_branch=name)
+    assert path.read_bytes() == before
+
+
+def test_fsroot_infers_output_order_and_rejects_ambiguous_columns(tmp_path):
+    path = tmp_path / "out.root"
+    p4s = {name: np.array([[float(i), 0.0, 0.0, 0.0]]) for i, name in enumerate(
+        ("beam", "final_2", "target", "final_1"),
+    )}
+    data = laddu.Dataset.from_arrays(p4s=p4s, scalars={})
+    data.write_to(gluex.io.fsroot_sink(path))
+    with uproot.open(path, handler=uproot.MemmapSource) as file:
+        assert file["nt"]["EnP1"].array(library="np").tolist() == [3.0]
+        assert file["nt"]["EnP2"].array(library="np").tolist() == [1.0]
+        assert file["nt"]["weight"].array(library="np").tolist() == [1.0]
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError, match="final_state_names"):
+        gluex.io.write_fsroot(sample_dataset(), path)
+    assert path.read_bytes() == before
+    single = laddu.Dataset.from_arrays(p4s={"beam": p4s["beam"], "meson": p4s["final_1"]}, scalars={})
+    gluex.io.write_fsroot(single, path)
+    assert gluex.io.read_fsroot(path).p4_names() == ["beam", "target", "final_1"]
+
+
 def test_amptools_native_float_arrays():
     data = gluex.io.read_amptools(AMPTOOLS_NATIVE)
     assert isinstance(data, laddu.Dataset)
@@ -283,11 +406,11 @@ def test_amptools_writer_native_layout_and_order(tmp_path):
 
 def test_io_rejects_ambiguous_final_state() -> None:
     with pytest.raises(ValueError, match="supply particles or final_state_names"):
-        gluex.io.fsroot_format()
+        gluex.io.pawian_format()
     with pytest.raises(ValueError, match="distinct nonempty names"):
         gluex.io.amptools_format(final_state_names=["proton", "proton"])
     with pytest.raises(ValueError, match="match the length"):
-        gluex.io.fsroot_format(particles=3, final_state_names=["proton"])
+        gluex.io.pawian_format(particles=3, final_state_names=["proton"])
 
 
 def test_amptools_conversion_preserves_polarization(tmp_path):
@@ -393,7 +516,7 @@ def test_laddu_sinks_preserve_transformed_dataset(tmp_path):
         assert sum(len(batch) for batch in batches) == 1
 
     fsroot_path = tmp_path / "transformed.root"
-    result = data.write_to(gluex.io.fsroot_sink(fsroot_path, particles=2, final_state_names=["proton", "meson"]))
+    result = data.write_to(gluex.io.fsroot_sink(fsroot_path, final_state_names=["proton", "meson"]))
     assert result.events == 1
     assert result.paths == [fsroot_path]
 
@@ -407,7 +530,7 @@ def test_reusable_laddu_format_specs(tmp_path):
     assert laddu.io.convert(source, copy, reader=pawian, writer=pawian).events == 1
     np.testing.assert_allclose(pawian.read(copy, cache="streaming").weights(), [1.5])
 
-    fsroot = gluex.io.fsroot_format(particles=2, final_state_names=names)
+    fsroot = gluex.io.fsroot_format(final_state_names=names)
     root = tmp_path / "source.root"
     assert fsroot.write(sample_dataset(), root).events == 1
     assert isinstance(fsroot.read(root), laddu.Dataset)
