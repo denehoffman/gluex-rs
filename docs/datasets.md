@@ -45,10 +45,38 @@ thrown = simulation.thrown_mc(tag="phasespace", runs=[31057])
 ```
 
 The accepted paths are under `flat_MC/ver02/trees/<stem>_<tag>/` and the thrown
-paths under `flat_MC/ver02/thrown/`. Supply the published tag exactly. Both
-methods discover matching files in run order when `runs=` is omitted. Use
-the same explicit run list to require coverage in both samples. Event-level
-matching remains a separate step through `gluex.io.read_linked_mc()`.
+paths under `flat_MC/ver02/thrown/`. Supply the published tag exactly. Use
+these methods independently if you only need one sample.
+
+### Pair files by run
+
+Use `linked_mc` when you need both samples. It returns a list of
+`(accepted_path, thrown_path)` tuples in ascending run order. Each
+distinct run appears once. Without `runs=` the two samples must cover
+the same runs. For example, if the accepted files cover 31057 and 31058
+and the thrown files cover 31057 and 31059, the lookup raises
+`FileNotFoundError` listing the missing accepted run 31059 and missing
+thrown run 31058. Pairing two independently sorted lists would silently
+combine different runs.
+
+Pass `runs=[31057]` to require only that run. With your accepted and thrown
+schemas, read the events in each file pair as follows.
+
+```python
+pairs = simulation.linked_mc(stem="tree_ksks__B4_M16", tag="phasespace", runs=[31057])
+for accepted_path, thrown_path in pairs:
+    acc, gen = gluex.io.read_linked_mc(
+        accepted=accepted_path,
+        thrown=thrown_path,
+        accepted_schema=accepted_schema,
+        thrown_schema=thrown_schema,
+    )
+```
+
+`linked_mc` checks filenames without opening the trees. The reader
+matches events and preserves combination identities. For productions
+that reuse event numbers within a run, pass
+`match_by=gluex.io.MCMatch.by_truth_kinematics()` to `read_linked_mc`.
 [Linked MC guide](format-io.md#link-accepted-and-thrown-mc)
 
 ## Rucio analysis inventory

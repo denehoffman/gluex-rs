@@ -84,10 +84,52 @@ def test_production_discovers_accepted_and_thrown_mc_by_tag(tmp_path: Path) -> N
     assert production.accepted_mc(stem=STEM, tag='campaign') == accepted_paths
     assert production.thrown_mc(tag='campaign', runs=[31057, 30279, 31057]) == thrown_paths
     assert production.thrown_mc(tag='campaign') == thrown_paths
+    expected = list(zip(accepted_paths, thrown_paths, strict=True))
+    assert production.linked_mc(stem=STEM, tag='campaign') == expected
+    assert production.linked_mc(stem=STEM, tag='campaign', runs=[31057, 30279, 31057]) == expected
+    assert production.linked_mc(stem=STEM, tag='campaign', runs=[]) == []
     with pytest.raises(FileNotFoundError, match=r'tree_thrown_campaign_031058\.root'):
         production.thrown_mc(tag='campaign', runs=[31058])
     with pytest.raises(ValueError, match='invalid MC tag'):
         production.accepted_mc(stem=STEM, tag='../other')
+
+
+def test_linked_mc_checks_run_numbers_even_for_equal_length_lists(tmp_path: Path) -> None:
+    production = Production(root=tmp_path, period=RunPeriod('s17'), version=2)
+    directory = tmp_path / 'RunPeriod-2017-01' / 'flat_MC' / 'ver02'
+    tag = 'phase_space_001'
+    stem = f'{STEM}_{tag}'
+    accepted = directory / 'trees' / stem
+    thrown = directory / 'thrown'
+    accepted.mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match='thrown'):
+        production.linked_mc(stem=STEM, tag=tag)
+    thrown.mkdir()
+    assert production.linked_mc(stem=STEM, tag=tag) == []
+    a = accepted / f'{stem}_031057.root'
+    t = thrown / f'tree_thrown_{tag}_031057.root'
+    a.touch()
+    t.touch()
+    (accepted / f'{stem}_031058.root').touch()
+    (thrown / f'tree_thrown_{tag}_031059.root').touch()
+
+    with pytest.raises(FileNotFoundError) as error:
+        production.linked_mc(stem=STEM, tag=tag)
+    assert 'Missing accepted runs [31059]' in str(error.value)
+    assert 'Missing thrown runs [31058]' in str(error.value)
+
+    # An explicit subset ignores extra runs, but also detects runs missing on both sides.
+    assert production.linked_mc(stem=STEM, tag=tag, runs=[31057]) == [(a, t)]
+    with pytest.raises(FileNotFoundError) as error:
+        production.linked_mc(stem=STEM, tag=tag, runs=[31059, 31060, 31058, 31060])
+    assert 'Missing accepted runs [31059, 31060]' in str(error.value)
+    assert 'Missing thrown runs [31058, 31060]' in str(error.value)
+    with pytest.raises(ValueError, match='six-digit dataset filename'):
+        production.linked_mc(stem=STEM, tag=tag, runs=[-1])
+    with pytest.raises(ValueError, match='invalid MC tag'):
+        production.linked_mc(stem=STEM, tag='../outside')
+    with pytest.raises(ValueError, match='invalid dataset stem'):
+        production.linked_mc(stem='../outside', tag=tag)
 
 
 def test_rucio_analysis_dids_use_published_reaction_directory() -> None:

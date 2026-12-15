@@ -62,6 +62,24 @@ pub(crate) mod datasets {
             self.0.thrown_mc(tag, runs.as_deref()).map_err(path_error)
         }
 
+        /// Return (accepted, thrown) path pairs in run order for one MC campaign.
+        ///
+        /// Omit runs to require matching coverage across the two directories. With
+        /// runs specified, check only those runs. Missing files raise FileNotFoundError
+        /// listing the missing runs for each sample. Use gluex.io.read_linked_mc()
+        /// on each pair to match events.
+        #[pyo3(signature = (*, stem, tag, runs=None))]
+        fn linked_mc(
+            &self,
+            stem: &str,
+            tag: &str,
+            runs: Option<Vec<RunNumber>>,
+        ) -> PyResult<Vec<(PathBuf, PathBuf)>> {
+            self.0
+                .linked_mc(stem, tag, runs.as_deref())
+                .map_err(path_error)
+        }
+
         fn __repr__(&self) -> String {
             format!(
                 "Production(root={:?}, period={:?}, version={})",
