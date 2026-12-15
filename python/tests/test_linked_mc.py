@@ -1,6 +1,7 @@
 """Link native MC source entries independently of the output projections."""
 
 from pathlib import Path
+from shutil import copyfile
 
 import gluex
 import laddu
@@ -22,6 +23,31 @@ def link(
         thrown_tree=thrown_tree,
         match_by=match_by,
     )
+
+
+def test_production_paths_feed_the_linked_reader(tmp_path: Path) -> None:
+    mc = gluex.datasets.Production(root=tmp_path, period=gluex.RunPeriod('s17'), version=2)
+    directory = tmp_path / 'RunPeriod-2017-01' / 'flat_MC' / 'ver02'
+    stem = 'tree_ksks__B4_M16'
+    accepted_dir = directory / 'trees' / f'{stem}_phasespace'
+    thrown_dir = directory / 'thrown'
+    accepted_dir.mkdir(parents=True)
+    thrown_dir.mkdir()
+    copyfile(FIXTURE, accepted_dir / f'{stem}_phasespace_031057.root')
+    copyfile(FIXTURE, thrown_dir / 'tree_thrown_phasespace_031057.root')
+
+    [(accepted_path, thrown_path)] = mc.linked_mc(stem=stem, tag='phasespace')
+    accepted, thrown = gluex.io.read_linked_mc(
+        accepted=accepted_path,
+        thrown=thrown_path,
+        accepted_schema=gluex.io.AnalysisTreeSchema(p4s={}, standard_fields=[]),
+        thrown_schema=gluex.io.ThrownTreeSchema(p4s={}),
+        accepted_tree='Accepted_Tree',
+        thrown_tree='Thrown_Tree',
+        match_by=gluex.io.MCMatch.by_truth_kinematics(),
+    )
+    np.testing.assert_array_equal(accepted.column('generated_source_entry'), [1, 1, 0])
+    np.testing.assert_array_equal(thrown.column('source_entry'), [0, 1, 2])
 
 
 def test_linked_mc_joins_unique_event_numbers_by_default() -> None:

@@ -1,7 +1,8 @@
 //! Paths for data and simulation from a `GlueX` production.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -81,10 +82,8 @@ impl Production {
         tag: &str,
         runs: Option<&[RunNumber]>,
     ) -> Result<Vec<PathBuf>, DatasetPathError> {
-        validate_stem(stem)?;
-        validate_tag(tag)?;
-        let stem = format!("{stem}_{tag}");
-        find_paths(&self.mc_directory().join("trees").join(&stem), &stem, runs)
+        let (directory, stem) = self.accepted_location(stem, tag)?;
+        find_paths(&directory, &stem, runs)
     }
 
     /// List thrown MC produced in the per-run `flat_MC` layout.
@@ -96,12 +95,79 @@ impl Production {
         tag: &str,
         runs: Option<&[RunNumber]>,
     ) -> Result<Vec<PathBuf>, DatasetPathError> {
+        let (directory, stem) = self.thrown_location(tag)?;
+        find_paths(&directory, &stem, runs)
+    }
+
+    /// Pair accepted and thrown `flat_MC` files by run number, in ascending run order.
+    ///
+    /// With no run list, both samples must cover exactly the same runs. An explicit
+    /// list checks only the requested runs, once per distinct number. This matches
+    /// filenames only. The tree reader handles event and combination identities.
+    ///
+    /// # Errors
+    /// Returns an error for invalid identifiers, inaccessible input or missing files.
+    /// Missing counterparts are reported together, grouped by sample.
+    pub fn linked_mc(
+        &self,
+        stem: &str,
+        tag: &str,
+        runs: Option<&[RunNumber]>,
+    ) -> Result<Vec<(PathBuf, PathBuf)>, DatasetPathError> {
+        let (acc_dir, acc_stem) = self.accepted_location(stem, tag)?;
+        let (thrown_dir, thrown_stem) = self.thrown_location(tag)?;
+        let runs = runs.map(unique_runs);
+        let mut accepted = available_paths(&acc_dir, &acc_stem, runs.as_ref())?;
+        let mut thrown = available_paths(&thrown_dir, &thrown_stem, runs.as_ref())?;
+        let runs = runs.unwrap_or_else(|| accepted.keys().chain(thrown.keys()).copied().collect());
+
+        let mut pairs = Vec::with_capacity(runs.len());
+        let mut missing_accepted = Vec::new();
+        let mut missing_thrown = Vec::new();
+        for run in runs {
+            match (accepted.remove(&run), thrown.remove(&run)) {
+                (Some(a), Some(t)) => pairs.push((a, t)),
+                (None, Some(_)) => missing_accepted.push(run),
+                (Some(_), None) => missing_thrown.push(run),
+                (None, None) => {
+                    missing_accepted.push(run);
+                    missing_thrown.push(run);
+                }
+            }
+        }
+        if !missing_accepted.is_empty() || !missing_thrown.is_empty() {
+            let mut message = format!("incomplete MC pairs for {acc_stem}");
+            if !missing_accepted.is_empty() {
+                let _ = write!(message, ". Missing accepted runs {missing_accepted:?}");
+            }
+            if !missing_thrown.is_empty() {
+                let _ = write!(message, ". Missing thrown runs {missing_thrown:?}");
+            }
+            return Err(access_error(
+                &self.mc_directory(),
+                io::Error::new(io::ErrorKind::NotFound, message),
+            ));
+        }
+        Ok(pairs)
+    }
+
+    fn accepted_location(
+        &self,
+        stem: &str,
+        tag: &str,
+    ) -> Result<(PathBuf, String), DatasetPathError> {
+        validate_stem(stem)?;
         validate_tag(tag)?;
-        find_paths(
-            &self.mc_directory().join("thrown"),
-            &format!("tree_thrown_{tag}"),
-            runs,
-        )
+        let stem = format!("{stem}_{tag}");
+        Ok((self.mc_directory().join("trees").join(&stem), stem))
+    }
+
+    fn thrown_location(&self, tag: &str) -> Result<(PathBuf, String), DatasetPathError> {
+        validate_tag(tag)?;
+        Ok((
+            self.mc_directory().join("thrown"),
+            format!("tree_thrown_{tag}"),
+        ))
     }
 
     fn mc_directory(&self) -> PathBuf {
@@ -150,10 +216,17 @@ fn find_paths(
     stem: &str,
     runs: Option<&[RunNumber]>,
 ) -> Result<Vec<PathBuf>, DatasetPathError> {
-    runs.map_or_else(
-        || discover_paths(directory, stem),
-        |runs| requested_paths(directory, stem, runs),
-    )
+    let runs = runs.map(unique_runs);
+    let paths = available_paths(directory, stem, runs.as_ref())?;
+    if let Some(run) = runs
+        .into_iter()
+        .flatten()
+        .find(|run| !paths.contains_key(run))
+    {
+        let path = directory.join(format!("{stem}_{run:06}.root"));
+        return Err(access_error(&path, io::ErrorKind::NotFound.into()));
+    }
+    Ok(paths.into_values().collect())
 }
 
 fn access_error(path: &Path, source: io::Error) -> DatasetPathError {
@@ -180,30 +253,35 @@ fn validate_stem(stem: &str) -> Result<(), DatasetPathError> {
     Ok(())
 }
 
-fn requested_paths(
+fn unique_runs(runs: &[RunNumber]) -> BTreeSet<RunNumber> {
+    runs.iter().copied().collect()
+}
+
+fn available_paths(
     directory: &Path,
     stem: &str,
-    runs: &[RunNumber],
-) -> Result<Vec<PathBuf>, DatasetPathError> {
+    runs: Option<&BTreeSet<RunNumber>>,
+) -> Result<BTreeMap<RunNumber, PathBuf>, DatasetPathError> {
+    let Some(runs) = runs else {
+        return discover_paths(directory, stem);
+    };
     if !fs::metadata(directory)
         .map_err(|error| access_error(directory, error))?
         .is_dir()
     {
         return Err(access_error(directory, io::ErrorKind::NotADirectory.into()));
     }
-    runs.iter()
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|run| {
-            if !(0..=999_999).contains(&run) {
-                return Err(DatasetPathError::InvalidRun(run));
+    let mut paths = BTreeMap::new();
+    for &run in runs {
+        if !(0..=999_999).contains(&run) {
+            return Err(DatasetPathError::InvalidRun(run));
+        }
+        let path = directory.join(format!("{stem}_{run:06}.root"));
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                paths.insert(run, path);
             }
-            let path = directory.join(format!("{stem}_{run:06}.root"));
-            if !fs::metadata(&path)
-                .map_err(|error| access_error(&path, error))?
-                .is_file()
-            {
+            Ok(_) => {
                 return Err(access_error(
                     &path,
                     io::Error::new(
@@ -212,36 +290,40 @@ fn requested_paths(
                     ),
                 ));
             }
-            Ok(path)
-        })
-        .collect()
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(access_error(&path, error)),
+        }
+    }
+    Ok(paths)
 }
 
-fn discover_paths(directory: &Path, stem: &str) -> Result<Vec<PathBuf>, DatasetPathError> {
+fn discover_paths(
+    directory: &Path,
+    stem: &str,
+) -> Result<BTreeMap<RunNumber, PathBuf>, DatasetPathError> {
     let entries = fs::read_dir(directory).map_err(|error| access_error(directory, error))?;
     let prefix = format!("{stem}_");
-    let mut paths = Vec::new();
+    let mut paths = BTreeMap::new();
     for entry in entries {
         let entry = entry.map_err(|error| access_error(directory, error))?;
         let name = entry.file_name();
-        // Sorting these fixed-width filenames is equivalent to sorting the run numbers.
-        let matches = name
+        let Some(run) = name
             .to_str()
             .and_then(|name| name.strip_prefix(&prefix))
             .and_then(|suffix| suffix.strip_suffix(".root"))
-            .is_some_and(is_run_suffix);
-        if !matches {
+            .filter(|suffix| is_run_suffix(suffix))
+            .and_then(|suffix| suffix.parse().ok())
+        else {
             continue;
-        }
+        };
         let path = entry.path();
         let kind = entry
             .file_type()
             .map_err(|error| access_error(&path, error))?;
         if kind.is_file() || (kind.is_symlink() && links_to_file(&path)?) {
-            paths.push(path);
+            paths.insert(run, path);
         }
     }
-    paths.sort_unstable();
     Ok(paths)
 }
 

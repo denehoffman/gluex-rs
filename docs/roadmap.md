@@ -50,7 +50,10 @@ The local `K_S K_S` inventory gives three examples to test. The patterns below u
 
 **Implemented MC and Rucio discovery.** `Production.accepted_mc()` and
 `Production.thrown_mc()` resolve the per-run `flat_MC` layout with an explicit
-campaign tag. Other layouts need independent production examples.
+campaign tag. `Production.linked_mc()` pairs these files by run, reports
+missing counterparts, and returns accepted paths first. `read_linked_mc()`
+handles event matching within each pair. Other layouts need independent
+production examples.
 `gluex.rucio.AnalysisDataset` constructs the published analysis DID and uses a
 configured client to list file DIDs, including catalogs with merged names
 without a run suffix. Replica resolution and staging remain open.
