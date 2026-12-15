@@ -225,6 +225,8 @@ def counted_tree(tmp_path: Path) -> Path:
                         'Photon__NeutralIndex': [[0, 1]],
                         'Invalid__ChargedIndex': [[0, 2]],
                         'Quality': [[2.5, 3.5]],
+                        'ChiSq_KinFit': [[6.0, 1.0]],
+                        'NDF_KinFit': [[2, 1]],
                     }
                 ),
                 'ChargedHypos': ak.zip(
@@ -318,3 +320,115 @@ def test_scalar_group_cannot_be_reinterpreted_as_momentum() -> None:
         gluex.io.AnalysisTreeSchema(
             p4s={}, scalars={f'extra_{axis}': 'ChiSq_KinFit' for axis in ('e', 'px', 'py', 'pz')}
         )
+
+
+def test_tree_cuts_preserve_original_combo_and_shared_indices() -> None:
+    """Only combo 1 of entry 2 passes. Its measured beam and proton both use shared index 0."""
+    path = FIXTURES / 'analysis.root'
+    tree = gluex.io.inspect_tree(path)
+    schema = gluex.io.AnalysisTreeSchema(
+        p4s={'beam': tree.beam.measured, 'proton': tree.particles['Proton'].measured},
+        x4s={'hit': tree.beam.measured_x4},
+        scalars={'quality': 'ChiSq_KinFit'},
+    )
+    cuts = gluex.io.AnalysisTreeCuts(max_chi2_ndf=3, fitted_beam_energy=(6, 6))
+    data = gluex.io.read_analysis_tree(path, schema=schema, cuts=cuts)
+    for size in (1, 8):
+        (batch,) = data.batches(chunk_size=size)
+        np.testing.assert_array_equal(batch.columns['source_entry'], [2])
+        np.testing.assert_array_equal(batch.columns['combo_index'], [1])
+        np.testing.assert_array_equal(batch.columns['beam_index'], [0])
+        np.testing.assert_array_equal(batch.columns['event_number'], [(1 << 53) + 3])
+        np.testing.assert_array_equal(batch.columns['kinfit_ndf'], [2])
+        np.testing.assert_array_equal(batch.scalars['kinfit_chi2'], [5.5])
+        np.testing.assert_array_equal(batch.scalars['quality'], [5.5])
+        np.testing.assert_array_equal(batch.scalars['hit_t'], [11])
+        np.testing.assert_array_equal(batch.p4s['beam'][:, 0], [4])
+        np.testing.assert_array_equal(batch.p4s['proton'][:, 0], [1.5])
+
+
+def test_fit_cut_needs_no_beam_vector_or_projected_fit_fields(counted_tree: Path) -> None:
+    schema = gluex.io.AnalysisTreeSchema(
+        p4s={},
+        scalars={'dedx': gluex.io.AnalysisTreeScalar('ChargedHypo__dEdx_CDC', index_branch='Proton__ChargedIndex')},
+        standard_fields=[],
+    )
+    cuts = gluex.io.AnalysisTreeCuts(max_chi2_ndf=3)
+    assert cuts.fitted_beam_energy is None
+    data = gluex.io.read_analysis_tree(counted_tree, schema=schema, cuts=cuts)
+    assert data.scalar_names() == ['dedx']
+    assert 'kinfit_ndf' not in data.column_names()
+    np.testing.assert_array_equal(data.column('combo_index'), [1])
+    np.testing.assert_array_equal(data.column('dedx'), [10])
+
+
+def test_fit_cut_keeps_nonconsecutive_combos_across_batches(tmp_path: Path) -> None:
+    path = tmp_path / 'fit.root'
+    with uproot.recreate(path) as root:
+        root.mktree(
+            'Analysis',
+            {
+                'RunNumber': np.array([31057], dtype=np.uint32),
+                'EventNumber': np.array([7], dtype=np.uint64),
+                'Combos': ak.zip(
+                    {
+                        'ComboBeam__BeamIndex': [[0, 1, 0, 1, 2, 0, 2]],
+                        'ChiSq_KinFit': [[-1.0, 0.0, np.nan, np.inf, 3.0, 4.0, 3.0]],
+                        'NDF_KinFit': [[1, 1, 1, 1, 0, 2, 2]],
+                        'RFTime_Measured': [[10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]],
+                    }
+                ),
+            },
+            counter_name=lambda group: 'Num' + group,
+            field_name=lambda _group, name: name,
+        )
+    schema = gluex.io.AnalysisTreeSchema(p4s={})
+    cuts = gluex.io.AnalysisTreeCuts(max_chi2_ndf=2)
+    data = gluex.io.read_analysis_tree(path, schema=schema, cuts=cuts)
+    first, second = data.batches(chunk_size=1)
+    np.testing.assert_array_equal(first.columns['combo_index'], [1])
+    np.testing.assert_array_equal(second.columns['combo_index'], [6])
+    np.testing.assert_array_equal(data.column('rf_time_measured'), [11, 16])
+    np.testing.assert_array_equal(data.column('beam_index'), [1, 2])
+
+
+def test_energy_cut_only_uses_fitted_energy_with_measured_output(tmp_path: Path) -> None:
+    path = FIXTURES / 'analysis.root'
+    schema = gluex.io.AnalysisTreeSchema(p4s={'beam': gluex.io.inspect_tree(path).beam.measured}, standard_fields=[])
+    cuts = gluex.io.AnalysisTreeCuts(fitted_beam_energy=(5, 5))
+    assert cuts.max_chi2_ndf is None
+    data = gluex.io.read_analysis_tree(path, schema=schema, cuts=cuts)
+    assert not data.scalar_names()
+    out = tmp_path / 'selected.parquet'
+    assert data.write_to(laddu.ParquetSink(out), chunk_size=1).events == 2
+    flat = laddu.read_parquet(out)
+    np.testing.assert_array_equal(flat.column('source_entry'), [0, 2])
+    np.testing.assert_array_equal(flat.column('combo_index'), [0, 0])
+    np.testing.assert_array_equal(flat.column('beam_index'), [0, 1])
+    np.testing.assert_array_equal(next(iter(flat.batches())).p4s['beam'][:, 0], [4, 7])
+
+
+@pytest.mark.parametrize('limit', [2.0, 2.75])
+def test_tree_cuts_require_both_conditions_on_the_same_combination(limit: float) -> None:
+    """At E=6 the fit has chi²/NDF = 5.5/2, exactly on the excluded upper boundary."""
+    path = FIXTURES / 'analysis.root'
+    schema = gluex.io.AnalysisTreeSchema(p4s={'beam': gluex.io.inspect_tree(path).beam.fitted})
+    cuts = gluex.io.AnalysisTreeCuts(max_chi2_ndf=limit, fitted_beam_energy=(6, 7))
+    assert not list(gluex.io.read_analysis_tree(path, schema=schema, cuts=cuts).batches())
+
+
+def test_tree_cuts_require_at_least_one_condition() -> None:
+    with pytest.raises(ValueError, match='at least one'):
+        gluex.io.AnalysisTreeCuts()
+
+
+@pytest.mark.parametrize('limit', [0, -1, np.inf, np.nan])
+def test_tree_cuts_validate_fit_limit(limit: float) -> None:
+    with pytest.raises(ValueError, match='max_chi2_ndf'):
+        gluex.io.AnalysisTreeCuts(max_chi2_ndf=limit)
+
+
+@pytest.mark.parametrize('window', [(6, 5), (5, np.nan), (-np.inf, 5)])
+def test_tree_cuts_validate_energy_window(window: tuple[float, float]) -> None:
+    with pytest.raises(ValueError, match='fitted_beam_energy'):
+        gluex.io.AnalysisTreeCuts(fitted_beam_energy=window)

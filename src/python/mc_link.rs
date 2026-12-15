@@ -72,6 +72,7 @@ pub(crate) fn read_linked_mc(
         accepted_schema,
         Some(&accepted.tree),
         Some(links),
+        None,
     )?;
     let thrown_dataset = read_thrown_tree(py, thrown.path, thrown_schema, Some(&thrown.tree))?;
     Ok((accepted_dataset, thrown_dataset))
