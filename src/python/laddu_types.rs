@@ -31,6 +31,10 @@ laddu_type!(M, "M");
 laddu_type!(Parity, "Parity");
 laddu_type!(Vec4, "Vec4");
 
+// A Python-only output while the Rust dependency still supports laddu 0.34.
+pub(super) struct LadduTag;
+laddu_type!(LadduTag, "Tag");
+
 pub(crate) struct LadduInput<T>(pub(crate) T);
 
 impl<'a, 'py, T: LadduType + DeserializeOwned> FromPyObject<'a, 'py> for LadduInput<T> {

@@ -114,7 +114,7 @@ Choose exact standard-field selection syntax alongside the first schema implemen
 
 ### 4. `gluex.pwa` model builders
 
-**Implemented binned and mass-dependent models.** `gluex.pwa.two_pseudoscalar_photoproduction()` returns a native laddu model for polarized two-pseudoscalar photoproduction. It accepts the production daughters directly or through a single produced parent, supports both approved frames, and uses wave tags for projections. Optional `dynamics={wave: expression}` multiplies each wave's complex coefficient before interference. [PWA guide](pwa.md)
+**Implemented binned and mass-dependent models.** `gluex.pwa.two_pseudoscalar_photoproduction()` returns a native laddu model for polarized two-pseudoscalar photoproduction. It accepts the production daughters directly or through a single produced parent, supports both approved frames, and uses wave tags for projections. Optional `dynamics={wave: expression}` multiplies each wave's complex coefficient before interference. With laddu 0.35, `wave.tag` selects the wave and `wave.tag & resonance` selects a tagged line shape within it. [PWA guide](pwa.md)
 
 The first implementation uses `γp → K_S K_S p` as the worked channel. A distinguishable pair such as `π⁰η` exercises different symmetry rules. Give future builders names that describe their production and decay scope.
 

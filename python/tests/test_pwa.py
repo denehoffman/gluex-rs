@@ -142,6 +142,48 @@ def test_mass_dependent_dynamics_preserve_coherent_wave_interference() -> None:
         )
 
 
+def test_nested_dynamics_tags_are_native_laddu_selections() -> None:
+    d0, d2 = wave(2, 0), wave(2, 2)
+    if not hasattr(ld, 'Tag'):
+        with pytest.raises(ImportError, match=r'laddu 0\.35'):
+            _ = d2.tag
+        return
+
+    assert d2.tag == ld.Tag(d2.label)
+    f = ld.Tag('f2(1270)')
+    g = ld.Tag('f2(1525)')
+    # At the sample mass of 1.5 GeV, the shared line shapes sum to one.
+    mass = (ld.Vec4.event(DAUGHTERS[0]) + ld.Vec4.event(DAUGHTERS[1])).mass()
+    shared = ld.complex(0, mass / 3).tagged(f) + ld.Expr(1 - 0.5j).tagged(g)
+    model = gluex.pwa.two_pseudoscalar_photoproduction(
+        gluex.channels.Reaction('1_14__16_16_14').to_laddu(),
+        daughters=DAUGHTERS,
+        recoil='proton',
+        waves=[d0, d2],
+        reference=d0,
+        dynamics={d0: shared, d2: shared},
+    )
+    data = sample()
+    params = {'D+2+_magnitude': 0.6, 'D+2+_phase': 0.3}
+    total = model.evaluate(data, parameters=params, real=True)
+    whole = model.projection([d2.label]).evaluate(data, parameters=params, real=True)
+    for selection, expected in (
+        (d2.tag, whole),
+        (f, 0.25 * total),
+        (d2.tag & f, 0.25 * whole),
+        (d2.tag & ~f, 1.25 * whole),
+    ):
+        np.testing.assert_allclose(
+            model.projection(selection).evaluate(data, parameters=params, real=True), expected, rtol=1e-11
+        )
+    # The union keeps 0.5i times D0 and all of D2, including their interference.
+    rotated = {'D+2+_magnitude': 1.2, 'D+2+_phase': 0.3 - math.pi / 2}
+    expected = 0.25 * model.evaluate(data, parameters=rotated, real=True)
+    np.testing.assert_allclose(
+        model.projection(d2.tag | f).evaluate(data, parameters=params, real=True), expected, rtol=1e-11
+    )
+
+
 def test_wave_and_channel_validation() -> None:
     with pytest.raises(ValueError, match='integer m'):
         gluex.pwa.TwoPseudoscalarWave(l=ld.L(1), m=ld.M(0.5), reflectivity=ld.Parity.POSITIVE)

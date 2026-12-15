@@ -79,5 +79,47 @@ model = gluex.pwa.two_pseudoscalar_photoproduction(
 Choose line shapes and fix any redundant scales or phases in their
 parameterization. Each wave retains its usual projection label.
 
+## Project a resonance across waves or in one wave
+
+With laddu 0.35, `wave.tag` is a native `laddu.Tag`. The text in
+`wave.label` still names the fit parameters. Tag the individual line
+shapes before adding them, then pass the sum to `dynamics`. Here both
+D waves share the same two line shapes for illustration.
+
+```python
+d0 = gluex.pwa.TwoPseudoscalarWave(l=ld.L(2), m=ld.M(0), reflectivity=ld.Parity.POSITIVE)
+d2 = d
+f = ld.Tag("f2(1270)")
+g = ld.Tag("f2(1525)")
+
+k1, k2 = map(ld.Vec4.event, ("k_short_1", "k_short_2"))
+s_kk = (k1 + k2).m2()
+shared = (
+    ld.breit_wigner(s_kk, mass=1.27, width=0.18).tagged(f)
+    + ld.breit_wigner(s_kk, mass=1.525, width=0.075).tagged(g)
+)
+model = gluex.pwa.two_pseudoscalar_photoproduction(
+    reaction.to_laddu(bindings={"k_short_1": "k_short_1", "k_short_2": "k_short_2"}),
+    daughters=("k_short_1", "k_short_2"),
+    recoil="proton",
+    waves=[d0, d2],
+    reference=d0,
+    dynamics={d0: shared, d2: shared},
+)
+
+all_d2 = model.projection(d2.tag)
+all_f = model.projection(f)
+f_in_d2 = model.projection(d2.tag & f)
+rest_of_d2 = model.projection(d2.tag & ~f)
+```
+
+`d2.tag | f` includes all of D2 and the `f2(1270)` contribution in D0.
+The overlap counts once. The list `[d2.label, f.name]` gives the same
+union. Use `&` for the intersection. Each reflectivity retains the
+interference of its selected contributions. On laddu 0.34, use
+`model.projection([d2.label])` for the complete wave. Nested resonance
+projections require the new selector support.
+[laddu projection tutorial](https://github.com/denehoffman/laddu/blob/1fe084e80b2ca8f68f216976f3e1c4f44a9174ab/docs/tutorials/tag-projections.md)
+
 For a shape-only example that scans lasso and ridge penalties and validates an
 unpenalized refit, see [Select waves with regularization](regularization.md).

@@ -3,14 +3,14 @@ pub(crate) mod pwa {
     use std::collections::HashMap;
 
     use laddu::prelude::{Channel, CompiledModel, Expr, L, M, Parity};
-    use pyo3::prelude::*;
+    use pyo3::{exceptions::PyImportError, prelude::*};
 
     use crate::{
         pwa::{
             Frame, TwoPseudoscalarOptions, TwoPseudoscalarWave,
             two_pseudoscalar_intensity_with_dynamics,
         },
-        python::laddu_types::{LadduInput, LadduOutput, Scalar, from_json, value_error},
+        python::laddu_types::{LadduInput, LadduOutput, LadduTag, Scalar, from_json, value_error},
     };
 
     /// Rest-frame axis convention for the decay.
@@ -73,10 +73,25 @@ pub(crate) mod pwa {
             from_json(py, &self.0.reflectivity())
         }
 
-        /// Tag used to project this wave from a laddu model.
+        /// Spectroscopic label used in parameter names and string-based projections.
         #[getter]
         fn label(&self) -> String {
             self.0.label()
+        }
+
+        /// Native laddu tag for projections such as ``model.projection(wave.tag & resonance)``.
+        /// Requires laddu 0.35 or later.
+        #[getter]
+        fn tag(&self, py: Python<'_>) -> PyResult<LadduOutput<LadduTag>> {
+            let laddu = py.import("laddu")?;
+            if !laddu.hasattr("Tag")? {
+                return Err(PyImportError::new_err(
+                    "wave.tag requires laddu 0.35 or later. On laddu 0.34, use model.projection([wave.label]) for a whole wave.",
+                ));
+            }
+            Ok(LadduOutput::new(
+                laddu.getattr("Tag")?.call1((self.label(),))?,
+            ))
         }
 
         fn __repr__(&self) -> String {
@@ -85,6 +100,10 @@ pub(crate) mod pwa {
     }
 
     /// Build a native laddu model for polarized two-pseudoscalar photoproduction.
+    ///
+    /// Tag the individual terms in ``dynamics`` before adding them. With laddu 0.35,
+    /// ``model.projection(resonance)`` selects that resonance across waves and
+    /// ``model.projection(wave.tag & resonance)`` selects it within one wave.
     #[pyfunction]
     #[pyo3(signature = (
         channel, *, daughters, recoil, waves, beam="beam", frame=PyFrame::Helicity,
