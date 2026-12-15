@@ -23,9 +23,10 @@ fn backend(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
 pub(super) fn read(
     path: &Path,
     plan: &Bound<'_, PyAny>,
-    names: &[String],
+    names: Option<&[String]>,
     tree: &str,
     pol_in_beam: bool,
+    weight_branch: Option<&str>,
 ) -> PyResult<Option<Py<PyAny>>> {
     let module = backend(plan.py())?;
     if !module.getattr("available")?.is_truthy()? {
@@ -36,12 +37,14 @@ pub(super) fn read(
         .extract::<Option<usize>>()?
         .unwrap_or(ROOT_BATCH_ROWS)
         .clamp(1, ROOT_BATCH_ROWS);
+    let kwargs = [("pol_in_beam", pol_in_beam)].into_py_dict(plan.py())?;
+    kwargs.set_item("weight_branch", weight_branch)?;
     Ok(Some(
         module
             .call_method(
                 "read_batches",
                 (path, names, tree, chunk_size, proton_mass()),
-                Some(&[("pol_in_beam", pol_in_beam)].into_py_dict(plan.py())?),
+                Some(&kwargs),
             )?
             .unbind(),
     ))
@@ -51,7 +54,7 @@ pub(super) fn write(
     path: &Path,
     batches: &Bound<'_, PyAny>,
     schema: &Bound<'_, PyAny>,
-    names: &[String],
+    names: Option<&[String]>,
     tree: &str,
     pol_in_beam: bool,
 ) -> PyResult<()> {

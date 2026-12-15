@@ -180,14 +180,18 @@ impl<'a> RootRead<'a> {
         self.column(name, decode_branch::<T>(branch))
     }
 
-    fn float_array(self, name: &str) -> LadduDataResult<RootColumn<'a, Vec<f32>>> {
+    fn particle_count(self) -> LadduDataResult<RootColumn<'a, i32>> {
+        self.scalar("NumFinalState", "Int_t", &["int32_t", "Int_t", "i32"])
+    }
+
+    fn float_array(
+        self,
+        name: &str,
+        particles: usize,
+    ) -> LadduDataResult<RootColumn<'a, Vec<f32>>> {
         let branch = self.branch(name)?;
         match branch.item_type_name().as_str() {
-            "float[]" => self.column(
-                name,
-                decode_branch::<oxyroot::Slice<f32>>(branch)
-                    .map(|value| value.map(oxyroot::Slice::into_vec)),
-            ),
+            "float[]" => self.column(name, decode_counted_floats(branch, particles)),
             "vector<float>" => self.column(name, decode_branch::<Vec<f32>>(branch)),
             actual => Err(self.branch_error(
                 name,
@@ -195,6 +199,39 @@ impl<'a> RootRead<'a> {
             )),
         }
     }
+}
+
+// oxyroot 0.1.25 sometimes presents a counted basket as one shared buffer
+// with a callback per float. Only the offset-based buffers delimit a row.
+fn decode_counted_floats(
+    branch: &Branch,
+    particles: usize,
+) -> impl Iterator<Item = Result<Vec<f32>, String>> + '_ {
+    std::iter::once_with(move || {
+        branch.get_basket(move |buffer| {
+            if buffer.skip_header().is_some() || particles == 0 {
+                return Some(
+                    buffer
+                        .read_object_into::<oxyroot::Slice<f32>>()
+                        .map(oxyroot::Slice::into_vec)
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            if buffer.is_empty() {
+                return None;
+            }
+            let mut row = Vec::new();
+            while row.len() < particles && !buffer.is_empty() {
+                match buffer.read_f32() {
+                    Ok(value) => row.push(value),
+                    Err(error) => return Some(Err(error.to_string())),
+                }
+            }
+            Some(Ok(row))
+        })
+    })
+    .flatten()
+    .flatten()
 }
 
 fn decode_branch<'a, T: UnmarshalerInto<Item = T> + 'a>(
@@ -350,47 +387,133 @@ fn root_batches(
     }))
 }
 
+const AMP_BEAM: [&str; 4] = ["E_Beam", "Px_Beam", "Py_Beam", "Pz_Beam"];
+const AMP_FINAL_STATE: [&str; 4] = [
+    "E_FinalState",
+    "Px_FinalState",
+    "Py_FinalState",
+    "Pz_FinalState",
+];
+
 /// ROOT source for AmpTools `kin` trees.
 #[derive(Clone, Debug)]
 pub struct AmpToolsSource {
     path: PathBuf,
     tree: String,
-    particles: usize,
-    final_state_names: Vec<String>,
+    final_state_names: Option<Vec<String>>,
+    weight_branch: Option<String>,
     pol_in_beam: bool,
 }
 
 impl AmpToolsSource {
-    /// Construct a source with a particle count or ordered final-state names.
-    pub fn new(path: impl Into<PathBuf>, final_state: impl Into<FinalStateSpec>) -> Self {
-        let final_state_names = final_state.into().names();
+    /// Infer final-state slots from the first entry's `NumFinalState`.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
             tree: "kin".into(),
-            particles: final_state_names.len(),
-            final_state_names,
+            final_state_names: None,
+            weight_branch: None,
             pol_in_beam: false,
         }
     }
+
+    /// Set the ordered names for an empty sample or require that count on each entry.
+    pub fn with_final_state_names(mut self, names: Vec<String>) -> Self {
+        self.final_state_names = Some(names);
+        self
+    }
+
+    /// Require a specific `Float_t` input weight branch. Without this setting,
+    /// an absent `Weight` branch gives every event unit weight.
+    pub fn with_weight_branch(mut self, name: impl Into<String>) -> Self {
+        self.weight_branch = Some(name.into());
+        self
+    }
+
     /// Select a ROOT tree.
     pub fn with_tree(mut self, tree: impl Into<String>) -> Self {
         self.tree = tree.into();
         self
     }
+
     /// Decode Zlm's polarization-vector convention in beam `px` and `py`.
     pub fn with_pol_in_beam(mut self, enabled: bool) -> Self {
         self.pol_in_beam = enabled;
         self
     }
-    fn schema_for_tree(&self, tree: &ReaderTree) -> LadduDataResult<Arc<Schema>> {
+
+    fn input<'a>(&'a self, tree: &'a ReaderTree) -> LadduDataResult<RootRead<'a>> {
+        Ok(RootRead {
+            path: &self.path,
+            tree_name: &self.tree,
+            tree,
+            entries: root_entry_count(&self.path, &self.tree, tree)?,
+        })
+    }
+
+    fn weight_column<'a>(
+        &self,
+        input: RootRead<'a>,
+    ) -> LadduDataResult<Option<RootColumn<'a, f32>>> {
+        let name = self.weight_branch.as_deref().unwrap_or("Weight");
+        if self.weight_branch.is_none() && input.tree.branch(name).is_none() {
+            return Ok(None);
+        }
+        if name.trim().is_empty()
+            || name == "NumFinalState"
+            || AMP_BEAM.contains(&name)
+            || AMP_FINAL_STATE.contains(&name)
+        {
+            return Err(input.branch_error(name, "expected a separate weight branch"));
+        }
+        input
+            .scalar(name, "Float_t", &["float", "Float_t", "f32"])
+            .map(Some)
+    }
+
+    fn schema_for_tree(
+        &self,
+        input: RootRead<'_>,
+        has_weight: bool,
+    ) -> LadduDataResult<Arc<Schema>> {
+        let names = if let Some(names) = &self.final_state_names {
+            names_for(names)
+        } else {
+            if input.entries == 0 {
+                return Err(input.branch_error(
+                    "NumFinalState",
+                    "cannot infer particles from an empty tree. Supply final_state_names or a reaction format",
+                ));
+            }
+            let declared = input.particle_count()?.read(0)?;
+            if declared <= 0 {
+                return Err(input.branch_error(
+                    "NumFinalState",
+                    format_args!("entry 0: expected a positive count, found {declared}"),
+                ));
+            }
+            let count = usize::try_from(declared).map_err(source_error)?;
+            // Check the first array before allocating labels from an untrusted count.
+            let values = input.float_array("E_FinalState", count)?.read(0)?;
+            if values.len() != count {
+                return Err(input.branch_error(
+                    "E_FinalState",
+                    format_args!(
+                        "entry 0: expected {declared} values from NumFinalState, found {}",
+                        values.len()
+                    ),
+                ));
+            }
+            names_for(&FinalStateSpec::Count(count).names())
+        };
         Ok(Arc::new(Schema::new(
-            names_for(&self.final_state_names),
+            names,
             if self.pol_in_beam {
                 vec!["polarization_fraction", "polarization_angle"]
             } else {
                 vec![]
             },
-            tree.branch("Weight").is_some(),
+            has_weight,
         )?))
     }
 
@@ -400,42 +523,25 @@ impl AmpToolsSource {
         output: &SyncSender<EventBatch>,
     ) -> LadduDataResult<()> {
         let tree = open_tree(&self.path, &self.tree)?;
-        let input = RootRead {
-            path: &self.path,
-            tree_name: &self.tree,
-            tree: &tree,
-            entries: root_entry_count(&self.path, &self.tree, &tree)?,
-        };
-        let schema = self.schema_for_tree(&tree)?;
-        let mut count =
-            input.scalar::<i32>("NumFinalState", "Int_t", &["int32_t", "Int_t", "i32"])?;
+        let input = self.input(&tree)?;
+        let mut weights = self.weight_column(input)?;
+        let schema = self.schema_for_tree(input, weights.is_some())?;
+        let particles = schema.n_p4s() - 2;
+        let mut count = input.particle_count()?;
         let f32_types = ["float", "Float_t", "f32"];
-        let mut beam = p4_components(
-            ["E_Beam", "Px_Beam", "Py_Beam", "Pz_Beam"]
-                .map(|name| input.scalar::<f32>(name, "Float_t", &f32_types)),
-        )?;
-        let mut final_state = p4_components(
-            [
-                "E_FinalState",
-                "Px_FinalState",
-                "Py_FinalState",
-                "Pz_FinalState",
-            ]
-            .map(|name| input.float_array(name)),
-        )?;
-        let mut weights = schema
-            .has_weight()
-            .then(|| input.scalar::<f32>("Weight", "Float_t", &f32_types))
-            .transpose()?;
+        let mut beam =
+            p4_components(AMP_BEAM.map(|name| input.scalar::<f32>(name, "Float_t", &f32_types)))?;
+        let mut final_state =
+            p4_components(AMP_FINAL_STATE.map(|name| input.float_array(name, particles)))?;
         let target = RealVec4::new(proton_mass(), 0.0, 0.0, 0.0);
         send_root_batches(&schema, input.entries, chunk_size, output, |row| {
             let declared = count.read(row)?;
-            if usize::try_from(declared).ok() != Some(self.particles) {
+            if usize::try_from(declared).ok() != Some(particles) {
                 return Err(input.branch_error(
                     &count.name,
                     format_args!(
                         "entry {row}: expected {} configured final-state particles, found {declared}",
-                        self.particles,
+                        particles,
                     ),
                 ));
             }
@@ -458,7 +564,7 @@ impl AmpToolsSource {
             };
             let [e, px, py, pz] = p4_components(final_state.each_mut().map(|column| {
                 let values = column.read(row)?;
-                if values.len() != self.particles {
+                if values.len() != particles {
                     return Err(input.branch_error(
                         &column.name,
                         format_args!(
@@ -469,7 +575,7 @@ impl AmpToolsSource {
                 }
                 Ok(values)
             }))?;
-            let mut p4s = Vec::with_capacity(self.particles + 2);
+            let mut p4s = Vec::with_capacity(particles + 2);
             p4s.extend([beam_value, target]);
             p4s.extend(e.into_iter().zip(px).zip(py.into_iter().zip(pz)).map(
                 |((e, px), (py, pz))| RealVec4::new(e.into(), px.into(), py.into(), pz.into()),
@@ -484,7 +590,9 @@ impl AmpToolsSource {
 
 impl EventSource for AmpToolsSource {
     fn schema(&self) -> LadduDataResult<Arc<Schema>> {
-        self.schema_for_tree(&open_tree(&self.path, &self.tree)?)
+        let tree = open_tree(&self.path, &self.tree)?;
+        let input = self.input(&tree)?;
+        self.schema_for_tree(input, self.weight_column(input)?.is_some())
     }
     fn capabilities(&self) -> SourceCapabilities {
         SourceCapabilities {
@@ -1609,6 +1717,8 @@ mod tests {
         let mut file = RootFile::create(&path).map_err(sink_error)?;
         let mut tree = WriterTree::new("kin");
         tree.new_branch("NumFinalState", [2_i32].into_iter());
+        tree.new_branch("sWeight", [-0.75_f32].into_iter());
+        tree.new_branch("doubleWeight", [0.25_f64].into_iter());
         for (name, value) in [
             ("E_Beam", 5.0_f32),
             ("Px_Beam", 0.4),
@@ -1629,12 +1739,29 @@ mod tests {
         tree.write(&mut file).map_err(sink_error)?;
         file.close().map_err(sink_error)?;
         drop(file);
-        let source = AmpToolsSource::new(&path, 2).with_pol_in_beam(true);
+        let source = AmpToolsSource::new(&path).with_pol_in_beam(true);
         let batch = source.batches(ReadPlan::default())?.next().unwrap()?;
         let event = batch.iter().next().unwrap();
         assert!((event.scalar(0) - 0.4).abs() < 1e-6);
         assert_eq!(event.p4(0).px(), 0.0);
         assert!((event.weight() - 1.5).abs() < 1e-6);
+
+        let alternate = source.clone().with_weight_branch("sWeight");
+        let batch = alternate.batches(ReadPlan::default())?.next().unwrap()?;
+        assert_eq!(batch.iter().next().unwrap().weight(), -0.75);
+        for (name, reason) in [
+            ("missing", "missing branch"),
+            ("doubleWeight", "expected Float_t"),
+            ("E_Beam", "separate weight branch"),
+        ] {
+            let error = source
+                .clone()
+                .with_weight_branch(name)
+                .schema()
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(name) && error.contains(reason), "{error}");
+        }
         Ok(())
     }
 
@@ -1727,7 +1854,7 @@ mod tests {
         file.close().map_err(sink_error)?;
         drop(file);
 
-        let source = AmpToolsSource::new(&path, 0);
+        let source = AmpToolsSource::new(&path).with_final_state_names(vec![]);
         let mut plan = ReadPlan::serial();
         plan.chunk_size = Some(1);
         let mut batches = source.batches(plan)?;

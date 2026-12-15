@@ -98,7 +98,7 @@ def test_fsroot_dataset_round_trip(tmp_path, particles):
 
 
 def test_amptools_native_float_arrays():
-    data = gluex.io.read_amptools(AMPTOOLS_NATIVE, particles=3)
+    data = gluex.io.read_amptools(AMPTOOLS_NATIVE)
     assert isinstance(data, laddu.Dataset)
     assert data.p4_names() == ["beam", "target", "final_1", "final_2", "final_3"]
     np.testing.assert_allclose(data.weights(), [1.25, 0.5])
@@ -107,12 +107,130 @@ def test_amptools_native_float_arrays():
         np.testing.assert_allclose(batch.p4s["beam"][0], [9.0, 0.3, 0.4, 9.0], rtol=1e-6)
         np.testing.assert_allclose(batch.p4s["final_3"][:, 0], [3.0, 4.0])
 
-    polarized = gluex.io.read_amptools(AMPTOOLS_NATIVE, particles=3, pol_in_beam=True)
+    polarized = gluex.io.read_amptools(AMPTOOLS_NATIVE, pol_in_beam=True)
     with polarized.batches(chunk_size=2) as batches:
         batch = next(iter(batches))
         np.testing.assert_allclose(batch.p4s["beam"][0], [9.0, 0.0, 0.0, 9.0])
         np.testing.assert_allclose(batch.scalars["polarization_fraction"], [0.5, 0.5], rtol=1e-6)
         np.testing.assert_allclose(batch.scalars["polarization_angle"], np.arctan2(0.4, 0.3), rtol=1e-6)
+
+
+def _amp_tree(path, counts=(2, 2), **weights):
+    """Write a native counted array with configurable input weight branches."""
+    beam = [f"{name}_Beam" for name in ("E", "Px", "Py", "Pz")]
+    final = [f"{name}_FinalState" for name in ("E", "Px", "Py", "Pz")]
+    types = {
+        **dict.fromkeys(beam, "float32"),
+        **{name: values.dtype for name, values in weights.items()},
+        "final_state": "var * {" + ", ".join(f"{name}: float32" for name in final) + "}",
+    }
+    values = ak.Array([list(range(1, count + 1)) for count in counts])
+    with uproot.recreate(path) as f:
+        tree = f.mktree(
+            "kin", types, counter_name=lambda _: "NumFinalState", field_name=lambda _, field: field,
+        )
+        tree.extend({
+            **dict.fromkeys(beam, np.ones(len(counts), dtype=np.float32)),
+            **weights,
+            "final_state": ak.zip(dict.fromkeys(final, values)),
+        })
+
+
+def test_amptools_inference_is_per_file_and_checks_later_batches(tmp_path):
+    fmt = gluex.io.amptools_format()
+    one = tmp_path / "one.root"
+    mixed = tmp_path / "mixed.root"
+    _amp_tree(one, counts=(1, 1))
+    _amp_tree(mixed, counts=(2, 3))
+    assert fmt.read(AMPTOOLS_NATIVE).p4_names() == ["beam", "target", "final_1", "final_2", "final_3"]
+    assert fmt.read(one).p4_names() == ["beam", "target", "final_1"]
+    with fmt.read(mixed, cache="streaming").batches(chunk_size=1) as stream:
+        batches = iter(stream)
+        assert len(next(batches)) == 1
+        with pytest.raises(laddu.LadduError, match=r'NumFinalState.*entry 1.*expected 2.*found 3'):
+            next(batches)
+
+
+@pytest.mark.parametrize("standard", [False, True])
+def test_amptools_custom_input_weights_are_written_as_weight(tmp_path, standard):
+    path = tmp_path / "input.root"
+    output = tmp_path / "standard.root"
+    signed = np.array([1.25, -0.5], dtype=np.float32)
+    branches = {"sWeight": signed}
+    if standard:
+        branches["Weight"] = np.array([0.25, 0.75], dtype=np.float32)
+    _amp_tree(path, **branches)
+    default = gluex.io.read_amptools(path)
+    np.testing.assert_array_equal(default.weights(), branches.get("Weight", [1.0, 1.0]))
+    selected = gluex.io.read_amptools(path, weight_branch="sWeight")
+    np.testing.assert_array_equal(selected.weights(), signed)
+    fmt = gluex.io.amptools_format(input_weight_branch="sWeight")
+    assert laddu.io.convert(path, output, reader=fmt, writer=fmt, chunk_size=1).events == 2
+    with uproot.open(output, handler=uproot.MemmapSource) as file:
+        tree = file["kin"]
+        assert "sWeight" not in tree
+        assert tree["Weight"].typename == "float"
+        np.testing.assert_array_equal(tree["Weight"].array(library="np"), signed)
+    np.testing.assert_array_equal(gluex.io.read_amptools(output).weights(), signed)
+
+
+def test_reaction_format_checks_declared_count_and_reads_custom_weights(tmp_path):
+    config = tmp_path / "model.cfg"
+    config.write_text("reaction pair beam proton pi0\n", encoding="utf-8")
+    reaction = gluex.amptools.AmpToolsConfig(config).reaction()
+    fmt = reaction.event_format(input_weight_branch="sWeight")
+    path = tmp_path / "pair.root"
+    weights = np.array([1.5, -0.25], dtype=np.float32)
+    _amp_tree(path, sWeight=weights)
+    np.testing.assert_array_equal(fmt.read(path).weights(), weights)
+    _amp_tree(path, counts=(1, 1), sWeight=weights)
+    with pytest.raises(laddu.LadduError, match=r"NumFinalState.*entry 0.*expected 2.*found 1"):
+        fmt.read(path).weights()
+
+
+def test_amptools_weight_requests_are_strict(tmp_path):
+    path = tmp_path / "weights.root"
+    _amp_tree(path, sWeight=np.array([0.25, 0.75], dtype=np.float64))
+    for name in ["missing", "Weight"]:
+        with pytest.raises(laddu.LadduError, match=rf'{name}.*missing branch'):
+            gluex.io.read_amptools(path, weight_branch=name).weights()
+    with pytest.raises(laddu.LadduError, match=r'sWeight.*expected Float_t.*double'):
+        gluex.io.read_amptools(path, weight_branch="sWeight").weights()
+    for name in ["E_Beam", "NumFinalState", "Px_FinalState", ""]:
+        with pytest.raises(laddu.LadduError, match="separate weight branch"):
+            gluex.io.read_amptools(path, weight_branch=name).weights()
+
+
+def test_amptools_writer_requires_a_clear_order_and_uses_numeric_slots(tmp_path):
+    path = tmp_path / "ordered.root"
+    p4s = {name: np.array([[float(i), 0.0, 0.0, 0.0]]) for i, name in enumerate(
+        ("beam", "final_2", "target", "final_1"),
+    )}
+    data = laddu.Dataset.from_arrays(p4s=p4s, scalars={})
+    gluex.io.write_amptools(data, path)
+    with uproot.open(path, handler=uproot.MemmapSource) as file:
+        assert file["kin"]["E_FinalState"].array(library="ak").to_list() == [[3.0, 1.0]]
+    p4s["parent"] = p4s["final_1"] + p4s["final_2"]
+    ambiguous = laddu.Dataset.from_arrays(p4s=p4s, scalars={})
+    previous = path.read_bytes()
+    with pytest.raises(RuntimeError, match="final_state_names"):
+        gluex.io.write_amptools(ambiguous, path)
+    assert path.read_bytes() == previous
+    gluex.io.write_amptools(ambiguous, path, final_state_names=["final_1", "final_2"])
+    gap = laddu.Dataset.from_arrays(p4s={"beam": p4s["beam"], "final_2": p4s["final_2"]}, scalars={})
+    with pytest.raises(RuntimeError, match="final_state_names"):
+        gluex.io.write_amptools(gap, path)
+
+
+@pytest.mark.parametrize("name", ["meson", "final_meson"])
+def test_amptools_writer_infers_a_single_named_particle(tmp_path, name):
+    path = tmp_path / "single.root"
+    data = laddu.Dataset.from_arrays(
+        p4s={"beam": np.array([[9.0, 0.0, 0.0, 9.0]]), name: np.array([[3.0, 0.0, 0.0, 2.0]])},
+        scalars={},
+    )
+    gluex.io.write_amptools(data, path)
+    assert gluex.io.read_amptools(path).p4_names() == ["beam", "target", "final_1"]
 
 
 def test_amptools_writer_native_layout_and_order(tmp_path):
@@ -139,6 +257,8 @@ def test_amptools_writer_native_layout_and_order(tmp_path):
             "NumFinalState", "Weight",
             *(f"{component}_{part}" for component in components for part in ("Beam", "FinalState")),
         }
+        for name in ["Weight", *(f"{component}_Beam" for component in components)]:
+            assert tree[name].member("fLeaves")[0].classname == "TLeafF"
         count = tree["NumFinalState"]
         assert count.member("fLeaves")[0].classname == "TLeafI"
         assert count.num_baskets == 2
@@ -152,7 +272,7 @@ def test_amptools_writer_native_layout_and_order(tmp_path):
                 np.column_stack((meson[:, index], proton[:, index])),
             )
 
-    restored = gluex.io.read_amptools(path, particles=2, cache="streaming")
+    restored = gluex.io.read_amptools(path, cache="streaming")
     with restored.batches(chunk_size=2) as batches:
         batch = next(iter(batches))
         np.testing.assert_array_equal(batch.p4s["beam"], beam)
@@ -167,7 +287,7 @@ def test_io_rejects_ambiguous_final_state() -> None:
     with pytest.raises(ValueError, match="distinct nonempty names"):
         gluex.io.amptools_format(final_state_names=["proton", "proton"])
     with pytest.raises(ValueError, match="match the length"):
-        gluex.io.amptools_format(particles=3, final_state_names=["proton"])
+        gluex.io.fsroot_format(particles=3, final_state_names=["proton"])
 
 
 def test_amptools_conversion_preserves_polarization(tmp_path):
@@ -180,7 +300,7 @@ def test_amptools_conversion_preserves_polarization(tmp_path):
             "polarization_angle": np.array([0.1, np.pi / 4]),
         },
     )
-    amp = gluex.io.amptools_format(particles=1, tree="custom_kin", pol_in_beam=True)
+    amp = gluex.io.amptools_format(tree="custom_kin", pol_in_beam=True)
     source = tmp_path / "source.root"
     assert amp.write(data, source, chunk_size=1).events == 2
     result = laddu.io.convert(source, path, reader=amp, writer=amp, chunk_size=1)
@@ -202,11 +322,13 @@ def test_amptools_writer_creates_empty_tree(tmp_path):
     path = tmp_path / "empty.root"
     empty = np.empty((0, 4))
     data = laddu.Dataset.from_arrays(p4s={"beam": empty, "final_1": empty}, scalars={})
-    amp = gluex.io.amptools_format(particles=1)
+    amp = gluex.io.amptools_format()
     assert amp.write(data, path).events == 0
     with uproot.open(path, handler=uproot.MemmapSource) as root_file:
         assert root_file["kin"].num_entries == 0
-    assert len(amp.read(path)) == 0
+    with pytest.raises(laddu.LadduError, match=r"empty tree.*final_state_names"):
+        amp.read(path)
+    assert len(gluex.io.read_amptools(path, final_state_names=["recoil"])) == 0
 
 
 def test_amptools_reader_rejects_array_length_that_disagrees_with_count(tmp_path):
@@ -225,7 +347,7 @@ def test_amptools_reader_rejects_array_length_that_disagrees_with_count(tmp_path
             **dict.fromkeys(final_state, ak.Array([[1.0], [2.0, 3.0]])),
             "NumFinalState": np.array([1, 1], dtype=np.int32),
         })
-    data = gluex.io.read_amptools(path, particles=1, cache="streaming")
+    data = gluex.io.read_amptools(path, cache="streaming")
     with data.batches(chunk_size=1) as batches:
         assert len(next(iter(batches))) == 1
         with pytest.raises(laddu.LadduError, match=r'branch "E_FinalState": entry 1: expected 1 .*found 2'):
@@ -246,7 +368,7 @@ def test_amptools_late_failure_leaves_destination_untouched(tmp_path, existing):
         weights=np.array([1.25, 1e100]),
     )
     with pytest.raises(RuntimeError, match="Weight contains a nonfinite value or a value outside Float_t range"):
-        gluex.io.write_amptools(data, path, particles=1, chunk_size=1)
+        gluex.io.write_amptools(data, path, chunk_size=1)
     assert list(tmp_path.iterdir()) == ([path] if existing else [])
     if existing:
         assert path.read_bytes() == b"existing output"

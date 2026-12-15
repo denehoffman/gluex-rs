@@ -21,12 +21,12 @@ _FINAL_STATE = tuple(f"{component}_FinalState" for component in _COMPONENTS)
 _POLARIZATION = ("polarization_fraction", "polarization_angle")
 
 
-def _read_branches(tree, source):
+def _read_branches(tree, source, weight_branch):
     branch_types = dict.fromkeys(_BEAM, ("float",))
     branch_types["NumFinalState"] = ("int32_t",)
     branch_types.update(dict.fromkeys(_FINAL_STATE, ("float[]", "std::vector<float>")))
-    if "Weight" in tree:
-        branch_types["Weight"] = ("float",)
+    if weight_branch is not None:
+        branch_types[weight_branch] = ("float",)
     for name, accepted in branch_types.items():
         if name not in tree:
             message = f'{source}: branch "{name}": missing branch'
@@ -45,12 +45,14 @@ def _read_branches(tree, source):
     return list(branch_types)
 
 
-def read_batches(path, final_state_names, tree_name, chunk_size, proton_mass, *, pol_in_beam):
+def read_batches(path, final_state_names, tree_name, chunk_size, proton_mass, *, pol_in_beam, weight_branch):
     source = f'{path}: tree "{tree_name}"'
     with uproot.open(path, handler=uproot.MemmapSource) as root_file:
         tree = root_file[tree_name]
-        branches = _read_branches(tree, source)
-        particles = len(final_state_names)
+        if weight_branch is None and "Weight" in tree:
+            weight_branch = "Weight"
+        branches = _read_branches(tree, source, weight_branch)
+        particles = None if final_state_names is None else len(final_state_names)
         for arrays, report in tree.iterate(
             branches, step_size=chunk_size, library="ak", how=dict, report=True,
         ):
@@ -60,6 +62,10 @@ def read_batches(path, final_state_names, tree_name, chunk_size, proton_mass, *,
                 if len(values) != length:
                     message = f'{source}: branch "{name}": entry {start}: expected {length} batch entries, decoded {len(values)}'
                     raise ValueError(message)
+            if not length:
+                continue
+            if particles is None:
+                particles = int(arrays["NumFinalState"][0])
             for name in ("NumFinalState", *_FINAL_STATE):
                 counts = arrays[name] if name == "NumFinalState" else ak.num(arrays[name], axis=1)
                 wrong = np.flatnonzero(ak.to_numpy(counts) != particles)
@@ -80,10 +86,12 @@ def read_batches(path, final_state_names, tree_name, chunk_size, proton_mass, *,
                 beam[:, 1:3] = 0
                 beam[:, 3] = beam[:, 0]
             p4s = {"beam": beam, "target": np.broadcast_to((proton_mass, 0.0, 0.0, 0.0), beam.shape)}
+            if final_state_names is None:
+                final_state_names = [f"final_{i}" for i in range(1, particles + 1)]
             if particles:
                 final_state = np.stack([ak.to_numpy(arrays[name]) for name in _FINAL_STATE], axis=2)
                 p4s.update((name, final_state[:, index, :]) for index, name in enumerate(final_state_names))
-            weights = ak.to_numpy(arrays["Weight"]) if "Weight" in arrays else None
+            weights = ak.to_numpy(arrays[weight_branch]) if weight_branch is not None else None
             yield EventBatch(p4s=p4s, scalars=scalars, weights=weights, length=length)
 
 
@@ -116,10 +124,25 @@ def _polarization(batch):
     return px, py
 
 
+def _output_names(schema):
+    candidates = [name for name in schema.p4s if name not in {"beam", "target"}]
+    numbered = [f"final_{i}" for i in range(1, len(candidates) + 1)]
+    if candidates and set(candidates) == set(numbered):
+        return numbered
+    if len(candidates) == 1:
+        name = candidates[0]
+        if not (name.startswith("final_") and name.removeprefix("final_").isdigit()):
+            return candidates
+    message = "Cannot infer the ordered AmpTools final state. Supply final_state_names or a reaction format."
+    raise ValueError(message)
+
+
 def write_tree(path, batches, schema, final_state_names, tree_name, *, pol_in_beam):
     if not available:
         message = "Writing AmpTools files requires uproot and Awkward. Install 'gluex-rs[root-io]'."
         raise ImportError(message) from _missing_backend
+    if final_state_names is None:
+        final_state_names = _output_names(schema)
     missing = {"beam", *final_state_names}.difference(schema.p4s)
     if missing:
         message = f"AmpTools output requires four-vector columns: {', '.join(sorted(missing))}"

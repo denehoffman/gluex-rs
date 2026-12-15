@@ -37,22 +37,21 @@ pub(crate) mod amptools {
     impl Reaction {
         /// Event format in this reaction's declared particle order (beam first in the config).
         ///
-        /// With the default column names, the resulting dataset can be used directly with
-        /// a model returned by AmpToolsConfig.to_laddu.
-        #[pyo3(signature = (*, tree="kin", pol_in_beam=false))]
+        /// The format enforces the declared count and uses the names expected
+        /// by to_laddu. input_weight_branch selects a required Float_t branch
+        /// on input. Output always uses Weight.
+        #[pyo3(signature = (*, tree="kin", pol_in_beam=false, input_weight_branch=None))]
         fn event_format(
             &self,
             py: Python<'_>,
             tree: &str,
             pol_in_beam: bool,
+            input_weight_branch: Option<String>,
         ) -> PyResult<FormatSpecResult> {
-            amptools_format(
-                py,
-                Some(self.particles.len().saturating_sub(1)),
-                None,
-                tree,
-                pol_in_beam,
-            )
+            let names = (1..self.particles.len())
+                .map(|i| format!("final_{i}"))
+                .collect();
+            amptools_format(py, Some(names), tree, pol_in_beam, input_weight_branch)
         }
     }
 
@@ -62,6 +61,15 @@ pub(crate) mod amptools {
         #[new]
         fn new_py(path: PathBuf) -> PyResult<Self> {
             Self::new(path).map_err(value_error)
+        }
+
+        /// Return a reaction by name. Omit the name for a single-reaction config.
+        ///
+        /// Raises ValueError when the name is unknown or the config does not
+        /// contain exactly one reaction and no name was given.
+        #[pyo3(name = "reaction", signature = (name=None))]
+        fn reaction_py(&self, name: Option<&str>) -> PyResult<Reaction> {
+            self.reaction(name).cloned().map_err(value_error)
         }
 
         /// Build one native laddu model or a dict of models in reaction order.
