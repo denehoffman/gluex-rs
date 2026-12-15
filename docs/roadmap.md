@@ -190,7 +190,7 @@ across channels. [PAWIAN event I/O](format-io.md#pawian-events) remains availabl
 
 ### 10. Model selection and regularization
 
-**Worked example implemented.** The kaon-pair example scans laddu's lasso and ridge penalties, applies a wave-level activity threshold, and validates separate unpenalized refits on independent pseudo-data. The chosen fit is evaluated on a third sample. The example can also rank unpenalized refits by AIC or BIC using laddu’s fit results. [Regularization guide](regularization.md)
+**Worked example implemented.** The kaon-pair example scans laddu's lasso and ridge penalties, applies a wave-level activity threshold, and validates separate unpenalized refits on independent pseudo-data. The table shows validation scores, AIC and BIC side by side. `--criterion` only sorts the rows. The user can name one refit with `--test-waves` to evaluate it on a third sample. [Regularization guide](regularization.md)
 
 **Fit-result API in laddu.** Read `fit.aic` and `fit.bic` as properties. Use the same observations and likelihood convention when ranking fits. Signed weights and other pseudo-likelihoods need an explicit statistical policy before reporting standard criteria.
 
@@ -348,11 +348,11 @@ comparison = gluex.systematics.barlow(
 )
 ```
 
-**Score a model after its unpenalized refit.** Use the proposed laddu API with the observation count for the fitted sample.
+**Score a model after its unpenalized refit.** Read the information criteria from the laddu fit result.
 
 ```python
 aic = unpenalized_fit.aic
-bic = unpenalized_fit.bic(n_observations=n_events)
+bic = unpenalized_fit.bic
 ```
 
 **Inspect and convert a legacy AmpTools config.**
