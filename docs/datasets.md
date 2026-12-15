@@ -79,20 +79,86 @@ that reuse event numbers within a run, pass
 `match_by=gluex.io.MCMatch.by_truth_kinematics()` to `read_linked_mc`.
 [Linked MC guide](format-io.md#link-accepted-and-thrown-mc)
 
-## Rucio analysis inventory
+## Rucio analysis datasets
 
-Use the published Rucio reaction directory name to construct a dataset DID.
-A configured JLab Rucio client can list the files in that dataset.
+Use the published reaction directory to build a Rucio data identifier
+(DID). Constructing the dataset and inspecting its DID work offline.
 
 ```python
-from gluex.rucio import AnalysisDataset
+import gluex
 
-dataset = AnalysisDataset(period=gluex.RunPeriod("2019-11"), version=1, reaction="omegapi_prime")
+dataset = gluex.rucio.AnalysisDataset(
+    period=gluex.RunPeriod("2019-11"),
+    version=1,
+    reaction="omegapi_prime",
+)
 print(dataset.did)
-files = dataset.files(client)
+# ana:/RunPeriod-2019-11/analysis/ver01/omegapi_prime/merged
 ```
 
-The example DID is `ana:/RunPeriod-2019-11/analysis/ver01/omegapi_prime/merged`.
-`files` contains file DIDs, which retain their catalog names. Use your Rucio
-client or site tools to resolve replicas and stage the files.
-[GlueX Rucio namespace](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)
+The [GlueX catalog](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)
+uses the `ana` scope for merged analysis files. A file DID can end in
+`tree_omegapi_prime.root` without a run suffix. Use the exact reaction
+directory name, with no wildcards.
+
+### Set up the client
+
+Install the optional GlueX Rucio client and the Analysis Tree reader.
+
+```sh
+pip install "gluex-rs[rucio,root-io]"
+```
+
+The `rucio` extra installs `rucio-clients-gluex`. If your environment already
+provides a configured Rucio client, omit that extra. The upstream and GlueX
+distributions both provide the same `rucio` Python package.
+
+Follow [JLab's client setup](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/cli/)
+to configure your account, set `RUCIO_CONFIG`, and verify authentication.
+For JLab downloads, make sure `xrdcp` is on your path and include the
+following section in `rucio.cfg`.
+
+```ini
+[download]
+use_rucio_oidc_token = True
+```
+
+### List, download, and read
+
+`files()` returns a sorted list of distinct file DIDs. It contacts the catalog
+without transferring events. Call `download()` directly if you only need local
+paths. It checks the inventory itself and returns a list of `pathlib.Path`
+objects in the same order as `files()`.
+
+```python
+for file in dataset.files():
+    print(file)
+
+paths = dataset.download("data/omegapi_prime")
+for path in paths:
+    tree = gluex.io.inspect_tree(path)
+    schema = gluex.io.AnalysisTreeSchema(p4s={"beam": tree.beam.measured})
+    data = gluex.io.read_analysis_tree(path, schema=schema)
+    print(path, data.p4_names())
+```
+
+The example reads only the beam four-vector and standard fields. Use a
+[reaction schema](format-io.md#gluex-analysis-trees) for the full final state.
+
+Both operations use the configured Rucio client by default. To reuse one
+authenticated session, pass the same client to each call.
+
+```python
+from rucio.client import Client
+
+client = Client()
+files = dataset.files(client=client)
+paths = dataset.download("data/omegapi_prime", client=client)
+```
+
+Use a separate directory for each dataset. The downloader writes directly
+into that directory and checks existing files before reusing them. A transfer
+failure, missing file, or mismatch with the catalog raises an error. Completed
+files can remain in place for a retry. An empty catalog returns an empty list.
+If the only replicas are on tape, request a disk copy through JLab first.
+gluex-rs does not submit recall requests or change replication rules.

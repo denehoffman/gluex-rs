@@ -12,6 +12,7 @@ If you already know RCDB and CCDB, the central idea is straightforward: open bot
 - [Calculate photon flux and luminosity](docs/luminosity.md)
 - [Understand run periods and coherent-energy tables](docs/run-periods.md)
 - [Find analysis data and simulated events by run](docs/datasets.md)
+- [List and download analysis datasets with Rucio](docs/datasets.md#rucio-analysis-datasets)
 - [Build laddu channels from ReactionFilter configurations](docs/channels.md)
 - [Build polarized partial-wave models](docs/pwa.md)
 - [Compute angular moments with momentous](docs/moments.md)

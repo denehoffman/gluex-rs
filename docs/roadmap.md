@@ -54,9 +54,12 @@ campaign tag. `Production.linked_mc()` pairs these files by run, reports
 missing counterparts, and returns accepted paths first. `read_linked_mc()`
 handles event matching within each pair. Other layouts need independent
 production examples.
-`gluex.rucio.AnalysisDataset` constructs the published analysis DID and uses a
-configured client to list file DIDs, including catalogs with merged names
-without a run suffix. Replica resolution and staging remain open.
+`gluex.rucio.AnalysisDataset` constructs the published analysis DID offline.
+`files()` lists file DIDs, including merged names without a run suffix.
+`download(directory)` uses the Rucio download client and checks local paths
+against the catalog before returning them in file DID order. Both calls use
+the configured client by default and accept `client=` for reuse. Tape recall
+and replication rules remain separate site operations.
 [Dataset guide](datasets.md), [GlueX Rucio namespace](https://pages.jlab.org/physdiv/jlab-rucio/jlab-rucio-doc/userdocs/namespace/)
 
 ### 3. Read Analysis Trees and Thrown Trees into laddu
@@ -269,7 +272,7 @@ These are public namespaces for discussion. Existing event formats and generatio
 | --- | --- | --- |
 | `gluex.channels` | New | ReactionFilter specs, particle-slot labels, validation, and lowering to `laddu.Channel`. A Rust module would own the parser and topology conversion. |
 | `gluex.datasets` | Extend | Local production paths and inventories for data, accepted MC, and thrown MC. |
-| `gluex.rucio` | New | Read-only GlueX catalog discovery with a configured Rucio client. |
+| `gluex.rucio` | New | List GlueX analysis DIDs and download local files with the optional Rucio client. |
 | `gluex.io` | Extend | Analysis Tree and Thrown Tree inspection and readers, plus an AmpTools writer. |
 | `gluex.pwa` | Extend | GlueX model builders with optional per-wave dynamics. Use laddu for penalties and fit criteria. |
 | `gluex.moments` | New | Optional adapter from datasets and GlueX conventions to momentous. |

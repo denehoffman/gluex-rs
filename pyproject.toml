@@ -42,6 +42,9 @@ root-io = [
     "awkward>=2,<3",
     "uproot>=5.7.8,<6",
 ]
+rucio = [
+    "rucio-clients-gluex>=40.2.0.post1,<41",
+]
 tests = [
     "pytest",
 ]

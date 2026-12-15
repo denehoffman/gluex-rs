@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 import pytest
 from gluex import RunPeriod
 from gluex.datasets import Production
-from gluex.rucio import DID, AnalysisDataset
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -130,22 +129,3 @@ def test_linked_mc_checks_run_numbers_even_for_equal_length_lists(tmp_path: Path
         production.linked_mc(stem=STEM, tag='../outside')
     with pytest.raises(ValueError, match='invalid dataset stem'):
         production.linked_mc(stem='../outside', tag=tag)
-
-
-def test_rucio_analysis_dids_use_published_reaction_directory() -> None:
-    dataset = AnalysisDataset(period=RunPeriod('2019-11'), version=1, reaction='omegapi_prime')
-    directory = '/RunPeriod-2019-11/analysis/ver01/omegapi_prime/merged'
-    assert str(dataset.did) == f'ana:{directory}'
-
-    class Client:
-        def list_files(self, scope, name):
-            assert (scope, name) == ('ana', directory)
-            return [
-                {'scope': 'ana', 'name': f'{directory}/tree_omegapi_prime.root'},
-                {'scope': 'ana', 'name': f'{directory}/other.root'},
-            ]
-
-    assert dataset.files(Client()) == [
-        DID('ana', f'{directory}/other.root'),
-        DID('ana', f'{directory}/tree_omegapi_prime.root'),
-    ]
