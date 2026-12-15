@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 
 weighted, rf_report = gluex.selection.subtract_accidentals(
     quality_selected,
+    rf=gluex.selection.RFConfig(max_side_bucket=4),
     return_provenance=True,
 )
 with plt.style.context("gluex.plotting.gluex"):
@@ -25,7 +26,14 @@ The default call returns the weighted laddu dataset directly. Request `return_pr
 
 The default hybrid method keeps the lowest valid χ²/NDF in each source entry, beam index, and relative RF bucket. An exact tie goes to the lower original `combo_index`. A valid fit has finite, nonnegative χ², positive NDF, and a finite ratio. Pass `method=gluex.selection.AccidentalMethod.SIDEBAND` to keep every eligible combo. Both methods discard combos with nonfinite RF timing or buckets outside the configured selection.
 
-The default sidebands are `-4, -3, -2, 2, 3, 4`. Match the configured coverage to your tree production. Use `max_side_bucket=` for the outer limit and `skip_buckets=` for signed indices to exclude. An empty tuple includes the adjacent peaks. For example, the following configuration uses `-3, -2, 2`.
+Both `subtract_accidentals()` and `AccidentalVariations()` require `rf=`. Set the required `max_side_bucket=` keyword on `RFConfig` to the outermost bucket you want to use on each side of the prompt peak. Check the production window before choosing this value. gluex-rs does not infer it from the tree name or surviving combinations.
+
+| Production flag | Full window | Included buckets with the default exclusions | Sideband factor |
+|---|---|---|---|
+| `_B3` | `max_side_bucket=3` | −3, −2, +2, +3 | −scale / 4 |
+| `_B4` | `max_side_bucket=4` | −4, −3, −2, +2, +3, +4 | −scale / 6 |
+
+Use a window covered by every input file, or process different productions separately. The default `skip_buckets=(-1, 1)` excludes the adjacent peaks. Pass an empty tuple to include them. The following configuration additionally skips +3 and keeps −3, −2 and +2.
 
 ```python
 rf = gluex.selection.RFConfig(max_side_bucket=3, skip_buckets=(-1, 1, 3))
@@ -36,9 +44,64 @@ For each combo, subtract the measured RF time and the beam-to-target Z correctio
 
 ## Resolve RF calibrations
 
-Pass an existing `session=gluex.GlueX(ccdb=...)` or set `CCDB_CONNECTION`. The period comes from `/PHOTON_BEAM/RF/beam_period`. The scale comes from `/ANALYSIS/accidental_scaling_factor` and uses the measured beam energy to choose the low TAGH, TAGM, or high TAGH region. A missing scale assignment uses unity. `RFConfig(calibrated=False)` also uses unity while still resolving the period. Use `variation=` and `as_of=` on `RFConfig` to pin the calibration view.
+Pass an existing `session=gluex.GlueX(ccdb=...)` or set `CCDB_CONNECTION`. The period comes from `/PHOTON_BEAM/RF/beam_period`. The scale comes from `/ANALYSIS/accidental_scaling_factor` and uses the measured beam energy to choose the low TAGH, TAGM, or high TAGH region. A missing scale assignment uses unity. Setting `calibrated=False` on `RFConfig` also uses unity while still resolving the period. Use `variation=` and `as_of=` on `RFConfig` to pin the calibration view.
 
-Without a CCDB period, supply `RFConfig(period_ns=...)` using the value for your run. If a flattened file lacks target-center Z, set `target_center_z=` on the same configuration using the target-center value in cm. If a calibrated sample was flattened without `beam_energy_measured`, include `gluex.io.AnalysisTreeStandardField.BeamEnergy` when reading the tree.
+Without a CCDB period, supply `period_ns=` on your `RFConfig` using the value for your run. If a flattened file lacks target-center Z, set `target_center_z=` on the same configuration using the target-center value in cm. If a calibrated sample was flattened without `beam_energy_measured`, include `gluex.io.AnalysisTreeStandardField.BeamEnergy` when reading the tree.
+
+For timing plots, `gluex.selection.rf_delay_ns(beam_time, rf_time, beam_z, target_center_z)` returns the same target-corrected delay used to assign buckets. Supply measured times in ns and positions in cm.
+
+## Reuse the selected combinations for scale variations
+
+Use `AccidentalVariations` on the dataset **before** accidental subtraction. It accepts the same `method`, `rf`, `session`, and `cache` options as `subtract_accidentals()`. It selects the combos once and exposes ordinary laddu datasets with the same rows in the same order. Only their weights change.
+
+```python
+import gluex
+import laddu as ld
+from gluex.selection import AccidentalVariations, RFConfig
+
+session = gluex.GlueX()
+rf = RFConfig(max_side_bucket=4)
+variations = AccidentalVariations(quality_selected, rf=rf, session=session)
+energy = ld.scalar("beam_energy_measured")
+edges = [8.2, 8.4, 8.6, 8.8]
+
+for sample in (variations.nominal, variations.scale_up, variations.scale_down):
+    print(sample.histogram(energy, bin_edges=edges).counts)
+```
+
+`scale_up` and `scale_down` move **all** scales together by one standard deviation in the same direction. For a sideband with input weight `w`, the shifted weight is `-w * (factor + sigma * error) / N`. The error is absolute and `N` counts the configured sideband buckets. For example, with six buckets, a scale of 1.20 ± 0.06 and a unit input weight, the nominal weight is −0.20. Raising the scale gives −0.21 and lowering it gives −0.19. Prompt weights stay unchanged.
+
+### Vary one calibration source
+
+Each entry in `variations.sources` is an `RFScaleSource` for one CCDB assignment and one measured energy region used by a surviving sideband. The regions are `RFScaleRegion.TAGH_LOW` (at or below the low edge), `RFScaleRegion.TAGM` (above the low edge through the high edge), and `RFScaleRegion.TAGH_HIGH` (above the high edge). See `variations.provenance.runs` for the mapping from runs to assignments.
+
+Given your laddu `model` and accepted MC dataset `accmc`, repeat the same fit for each source. `shift(source)` defaults to +1σ and always starts from the nominal scale.
+
+```python
+def fit(sample):
+    term = ld.NLL(model, data=sample, accepted_mc=accmc)
+    return ld.Likelihood([term]).fit()
+
+
+central = fit(variations.nominal)
+fits = {}
+for source in variations.sources:
+    print(source.assignment_id, source.region.name, source.factor, source.error)
+    fits[source] = (
+        fit(variations.shift(source, sigma=1.0)),
+        fit(variations.shift(source, sigma=-1.0)),
+    )
+```
+
+For example, shifting a TAGM source moves the TAGM sidebands of every run sharing that assignment. Both TAGH regions and runs with a different assignment keep their nominal weights, even if the constants happen to agree. Choose how to combine the fit shifts according to the correlations in your analysis.
+
+Calibrated variations require a scale assignment for every run and finite, nonnegative errors for all three regions. The ordinary `subtract_accidentals()` call still permits a unity fallback. Setting `calibrated=False` on `RFConfig` gives identical weights in all views and an empty `sources` tuple.
+
+### Reuse a selection in fits and bootstraps
+
+Construction scans the input once to resolve calibrations and select combos across batch boundaries. The views share the selected row indices and refer back to the original dataset. Keep its contents and row order stable. Reading a histogram can traverse that input again. Both APIs pass `cache="fastest"` through to laddu by default, so a prepared likelihood can reuse data that fit in memory. Use `cache="streaming"` to stream evaluations or `cache="resident"` to require in-memory evaluation.
+
+For paired bootstrap fits, call `sample.bootstrap(seed=seed)` on each view with the same seed. The shifted weight is already part of the dataset when laddu applies the shared source-entry multiplier. A resampled event with multiplicity zero stays at zero in every variation.
 
 ## Count events and weights
 
