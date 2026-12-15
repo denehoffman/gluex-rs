@@ -146,7 +146,7 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 **Approved grouping default.** Use recognized GlueX source-entry identity to group reconstructed combinations. For linked accepted MC, use the generated-parent identity that its rows share with the thrown dataset. Use the thrown dataset's own source-entry identity for generated MC. Accept explicit `events=` for alternate groupings and require it when the expected provenance is unavailable. Ordinary `(run_number, event_number)` alone can be ambiguous for merged MC. Choosing shared IDs and choosing truth or reconstructed coordinates are separate decisions when constructing a `momentous.Acceptance`.
 
-**Validation.** Polarized toys check both frames, daughter order, the production-plane angle, signed weights, and grouped accepted hypotheses. Compare the linked response, extracted moments, and covariance with momentous 0.2 and 0.3 on laddu 0.34. [Angular moments guide](moments.md), [GlueX moment analysis reference](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=6124)
+**Validation.** Polarized toys check both frames, daughter order, the production-plane angle, signed weights, and grouped accepted hypotheses. Compare the linked response, extracted moments, and covariance with momentous 0.2 and 0.3 on laddu 0.35. [Angular moments guide](moments.md), [GlueX moment analysis reference](https://halldweb.jlab.org/doc-public/DocDB/ShowDocument?docid=6124)
 
 ### 6. AmpTools configuration import
 

@@ -28,7 +28,7 @@ builder requires even `l`, so exchanging the daughter slots leaves the
 intensity invariant. A channel constructed from a ReactionFilter reaction
 already carries the particle metadata. Supply identifiable pseudoscalar
 metadata on daughter edges when constructing a laddu channel directly. Use
-laddu's selection rules to choose candidate waves. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/v0.34.0/docs/tutorials/quantum-rules.md)
+laddu's selection rules to choose candidate waves. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/v0.35.0/docs/tutorials/quantum-rules.md)
 
 The default helicity frame uses the direction opposite the recoil in the
 pair rest frame. Pass `frame=gluex.pwa.Frame.GOTTFRIED_JACKSON` to use the
@@ -116,10 +116,39 @@ rest_of_d2 = model.projection(d2.tag & ~f)
 `d2.tag | f` includes all of D2 and the `f2(1270)` contribution in D0.
 The overlap counts once. The list `[d2.label, f.name]` gives the same
 union. Use `&` for the intersection. Each reflectivity retains the
-interference of its selected contributions. On laddu 0.34, use
-`model.projection([d2.label])` for the complete wave. Nested resonance
-projections require the new selector support.
-[laddu projection tutorial](https://github.com/denehoffman/laddu/blob/1fe084e80b2ca8f68f216976f3e1c4f44a9174ab/docs/tutorials/tag-projections.md)
+interference of its selected contributions. The string form
+`model.projection([d2.label])` also selects the complete wave.
+[laddu projection tutorial](https://github.com/denehoffman/laddu/blob/v0.35.0/docs/tutorials/tag-projections.md)
+
+### Project a signal with an untagged background
+
+When migrating to laddu 0.35, check any untagged terms you add to a
+resonance. They belong to the enclosing wave and drop out when you
+select just the resonance. For example, give D2 a signal amplitude of
+one and an untagged background amplitude of two.
+
+```python
+signal = ld.Tag("signal")
+model = gluex.pwa.two_pseudoscalar_photoproduction(
+    reaction.to_laddu(),
+    daughters=("k_short_1", "k_short_2"),
+    recoil="proton",
+    waves=[d2],
+    dynamics={d2: ld.Expr(1.0).tagged(signal) + 2.0},
+)
+
+full_d2 = model.projection(d2.tag)
+signal_only = model.projection(d2.tag & signal)
+background_only = model.projection(d2.tag & ~signal)
+```
+
+Relative to the same D2 wave with unit amplitude, the signal intensity
+is 1 and the background intensity is 4. The full wave has intensity
+`|1 + 2|² = 9`. The remaining 4 comes from interference. Adding the
+two projected intensities loses that interference.
+
+In a model with more contributions, `d2.tag & ~signal` keeps everything
+else in D2. Give the background its own tag if you need to isolate it.
 
 For a shape-only example that scans lasso and ridge penalties and validates an
 unpenalized refit, see [Select waves with regularization](regularization.md).

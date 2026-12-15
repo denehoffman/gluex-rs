@@ -2,7 +2,7 @@
 
 The [runnable example](../examples/ksks_regularization.py) fits polarized `γp → K_S K_S p` in a single 1.50–1.55 GeV kaon-pair mass bin. It generates pseudo-data with `S+0+` and `D+2+`, then starts the fit with eight candidate waves. The pool contains S and D waves with both reflectivities and nonnegative orbital projections. The toy assumes ideal acceptance and uses an independent weighted phase-space sample to normalize the likelihood.
 
-Run from the gluex-rs checkout with gluex-rs and laddu 0.34 installed.
+Run from the gluex-rs checkout with gluex-rs and laddu 0.35 installed.
 
 ```console
 python examples/ksks_regularization.py
@@ -25,7 +25,7 @@ The base seed generates the accepted MC. The next three seeds generate independe
 ## Scan, refit, and score
 
 1. **Fix the scale.** The shape-only `laddu.NLL` depends on relative intensities. The GlueX model fixes the `S+0+` reference magnitude to one and its phase to zero.
-2. **Scan the penalties on the training sample.** `laddu.LassoPenalty` penalizes the absolute values of the free wave magnitudes, and `laddu.RidgePenalty` penalizes their squares. The phases remain free. Each scan row shows the strength, convergence status, proposed waves, and the unpenalized training objective evaluated at the penalized solution. [laddu likelihoods and penalties](https://github.com/denehoffman/laddu/blob/v0.34.0/docs/tutorials/likelihoods.md)
+2. **Scan the penalties on the training sample.** `laddu.LassoPenalty` penalizes the absolute values of the free wave magnitudes, and `laddu.RidgePenalty` penalizes their squares. The phases remain free. Each scan row shows the strength, convergence status, proposed waves, and the unpenalized training objective evaluated at the penalized solution. [laddu likelihoods and penalties](https://github.com/denehoffman/laddu/blob/v0.35.0/docs/tutorials/likelihoods.md)
 3. **Refit the candidate wave sets.** The example keeps the reference wave and every wave whose penalized magnitude meets the cutoff, which defaults to 0.05. Include the full model as a baseline. Rebuild each distinct candidate model and fit it on the training sample with the penalty removed. Dropping a wave this way removes both its magnitude and phase from the fit. A reference-only model is already fixed.
 4. **Compare the refits.** Validation evaluates each fitted model on the same independent events. AIC and BIC use the unpenalized training fit through `FitResult.aic` and `FitResult.bic`. This toy has one observed row per physical event. The reported `*_nll` values use laddu's `Q = −2 ln L` convention. Compare values within a column so the sample and likelihood convention stay the same.
 

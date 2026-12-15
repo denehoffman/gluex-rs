@@ -1,6 +1,6 @@
 # Cross sections with laddu
 
-Use an absolute-rate fit (`laddu.ExtendedNLL`) and the generated Monte Carlo for the same analysis selection. Integrate the GlueX luminosity over the photon-energy window used for the fit. The window edges must align with the luminosity histogram bins. [Luminosity guide](luminosity.md), [laddu cross sections](https://github.com/denehoffman/laddu/blob/v0.34.0/docs/tutorials/cross-sections.md)
+Use an absolute-rate fit (`laddu.ExtendedNLL`) and the generated Monte Carlo for the same analysis selection. Integrate the GlueX luminosity over the photon-energy window used for the fit. The window edges must align with the luminosity histogram bins. [Luminosity guide](luminosity.md), [laddu cross sections](https://github.com/denehoffman/laddu/blob/v0.35.0/docs/tutorials/cross-sections.md)
 
 ```python
 exposure = luminosity_result.to_laddu(energy_range=(8.2, 8.8))

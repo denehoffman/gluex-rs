@@ -144,11 +144,6 @@ def test_mass_dependent_dynamics_preserve_coherent_wave_interference() -> None:
 
 def test_nested_dynamics_tags_are_native_laddu_selections() -> None:
     d0, d2 = wave(2, 0), wave(2, 2)
-    if not hasattr(ld, 'Tag'):
-        with pytest.raises(ImportError, match=r'laddu 0\.35'):
-            _ = d2.tag
-        return
-
     assert d2.tag == ld.Tag(d2.label)
     f = ld.Tag('f2(1270)')
     g = ld.Tag('f2(1525)')
@@ -179,9 +174,36 @@ def test_nested_dynamics_tags_are_native_laddu_selections() -> None:
     # The union keeps 0.5i times D0 and all of D2, including their interference.
     rotated = {'D+2+_magnitude': 1.2, 'D+2+_phase': 0.3 - math.pi / 2}
     expected = 0.25 * model.evaluate(data, parameters=rotated, real=True)
-    np.testing.assert_allclose(
-        model.projection(d2.tag | f).evaluate(data, parameters=params, real=True), expected, rtol=1e-11
+    for union in (d2.tag | f, [d2.label, f.name]):
+        np.testing.assert_allclose(
+            model.projection(union).evaluate(data, parameters=params, real=True), expected, rtol=1e-11
+        )
+
+
+def test_untagged_background_belongs_to_the_wave_and_interferes_with_the_signal() -> None:
+    channel = gluex.channels.Reaction('1_14__16_16_14').to_laddu()
+    d2 = wave(2, 2)
+    signal = ld.Tag('signal')
+    data = sample()
+    unit = gluex.pwa.two_pseudoscalar_photoproduction(
+        channel, daughters=DAUGHTERS, recoil='proton', waves=[d2]
+    ).evaluate(data, real=True)
+    assert unit[0] > 0
+    model = gluex.pwa.two_pseudoscalar_photoproduction(
+        channel,
+        daughters=DAUGHTERS,
+        recoil='proton',
+        waves=[d2],
+        dynamics={d2: ld.Expr(1.0).tagged(signal) + 2.0},
     )
+    np.testing.assert_allclose(model.evaluate(data, real=True), 9 * unit, rtol=1e-11)
+    for selection, factor in (
+        (d2.tag, 9),
+        (signal, 1),
+        (d2.tag & signal, 1),
+        (d2.tag & ~signal, 4),
+    ):
+        np.testing.assert_allclose(model.projection(selection).evaluate(data, real=True), factor * unit, rtol=1e-11)
 
 
 def test_wave_and_channel_validation() -> None:
