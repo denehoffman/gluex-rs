@@ -2,15 +2,15 @@
 pub(crate) mod pwa {
     use std::collections::HashMap;
 
-    use laddu::prelude::{Channel, CompiledModel, Expr, L, M, Parity};
-    use pyo3::{exceptions::PyImportError, prelude::*};
+    use laddu::prelude::{Channel, CompiledModel, Expr, L, M, Parity, Tag};
+    use pyo3::prelude::*;
 
     use crate::{
         pwa::{
             Frame, TwoPseudoscalarOptions, TwoPseudoscalarWave,
             two_pseudoscalar_intensity_with_dynamics,
         },
-        python::laddu_types::{LadduInput, LadduOutput, LadduTag, Scalar, from_json, value_error},
+        python::laddu_types::{LadduInput, LadduOutput, Scalar, from_json, value_error},
     };
 
     /// Rest-frame axis convention for the decay.
@@ -80,15 +80,9 @@ pub(crate) mod pwa {
         }
 
         /// Native laddu tag for projections such as ``model.projection(wave.tag & resonance)``.
-        /// Requires laddu 0.35 or later.
         #[getter]
-        fn tag(&self, py: Python<'_>) -> PyResult<LadduOutput<LadduTag>> {
+        fn tag(&self, py: Python<'_>) -> PyResult<LadduOutput<Tag>> {
             let laddu = py.import("laddu")?;
-            if !laddu.hasattr("Tag")? {
-                return Err(PyImportError::new_err(
-                    "wave.tag requires laddu 0.35 or later. On laddu 0.34, use model.projection([wave.label]) for a whole wave.",
-                ));
-            }
             Ok(LadduOutput::new(
                 laddu.getattr("Tag")?.call1((self.label(),))?,
             ))

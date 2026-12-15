@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use laddu::prelude::{Channel, CompiledModel, Estimate, Expr, L, M, Parity, Vec4};
+use laddu::prelude::{Channel, CompiledModel, Estimate, Expr, L, M, Parity, Tag, Vec4};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     inspect::{PyStaticExpr, PyStaticOperator},
@@ -29,11 +29,8 @@ laddu_type!(Expr, "Expr");
 laddu_type!(L, "L");
 laddu_type!(M, "M");
 laddu_type!(Parity, "Parity");
+laddu_type!(Tag, "Tag");
 laddu_type!(Vec4, "Vec4");
-
-// A Python-only output while the Rust dependency still supports laddu 0.34.
-pub(super) struct LadduTag;
-laddu_type!(LadduTag, "Tag");
 
 pub(crate) struct LadduInput<T>(pub(crate) T);
 

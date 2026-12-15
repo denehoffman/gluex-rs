@@ -23,7 +23,7 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-    "laddu>=0.34.0,<0.36",
+    "laddu>=0.35.0,<0.36",
     "numpy>=2",
     "polars>=1.34",
 ]
