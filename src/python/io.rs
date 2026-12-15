@@ -21,7 +21,7 @@ pub(crate) mod io {
     use crate::{
         generation::{GlueXHddmConfig, HddmSink},
         io::{
-            AmpToolsSource, FsRootSink, FsRootSource, PawianOrder, PawianSink, PawianSource,
+            AmpToolsSource, FsRootLayout, FsRootSource, PawianOrder, PawianSink, PawianSource,
             PawianUnit,
         },
     };
@@ -177,12 +177,7 @@ pub(crate) mod io {
             tree: String,
             pol_in_beam: bool,
         },
-        FsRoot {
-            names: Vec<String>,
-            tree: String,
-            prefix: String,
-            weight_branch: String,
-        },
+        FsRoot(FsRootLayout),
         Pawian {
             names: Vec<String>,
             weights: bool,
@@ -212,17 +207,7 @@ pub(crate) mod io {
                     }
                     Source::AmpTools(source)
                 }
-                Self::FsRoot {
-                    names,
-                    tree,
-                    prefix,
-                    weight_branch,
-                } => Source::FsRoot(
-                    FsRootSource::new(path, names.clone())
-                        .with_tree(tree)
-                        .with_prefix(prefix)
-                        .with_weight_branch(weight_branch),
-                ),
+                Self::FsRoot(layout) => Source::FsRoot(layout.clone().source(path)),
                 Self::Pawian {
                     names,
                     weights,
@@ -257,12 +242,7 @@ pub(crate) mod io {
             tree: String,
             pol_in_beam: bool,
         },
-        FsRoot {
-            names: Vec<String>,
-            tree: String,
-            prefix: String,
-            weight_branch: String,
-        },
+        FsRoot(FsRootLayout),
         Pawian {
             names: Vec<String>,
             weights: bool,
@@ -295,17 +275,7 @@ pub(crate) mod io {
                         *pol_in_beam,
                     );
                 }
-                Self::FsRoot {
-                    names,
-                    tree,
-                    prefix,
-                    weight_branch,
-                } => Box::new(
-                    FsRootSink::new(path, names.clone())
-                        .with_tree(tree)
-                        .with_prefix(prefix)
-                        .with_weight_branch(weight_branch),
-                ),
+                Self::FsRoot(layout) => Box::new(layout.clone().sink(path)),
                 Self::Pawian {
                     names,
                     weights,
@@ -665,27 +635,20 @@ pub(crate) mod io {
         .map(WriteResult)
     }
 
-    fn fsroot_config(names: Vec<String>, tree: &str, prefix: &str, weight_branch: &str) -> Sink {
-        Sink::FsRoot {
-            names,
-            tree: tree.into(),
-            prefix: prefix.into(),
-            weight_branch: weight_branch.into(),
-        }
-    }
-
-    fn fsroot_source_config(
-        names: Vec<String>,
+    fn fsroot_layout(
+        final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
-        weight_branch: &str,
-    ) -> SourceConfig {
-        SourceConfig::FsRoot {
-            names,
+        weight_branch: Option<String>,
+    ) -> PyResult<FsRootLayout> {
+        let layout = FsRootLayout {
+            final_state_names: final_state_names.map(checked_names).transpose()?,
             tree: tree.into(),
             prefix: prefix.into(),
-            weight_branch: weight_branch.into(),
-        }
+            weight_branch,
+        };
+        layout.weight_name().map_err(PyValueError::new_err)?;
+        Ok(layout)
     }
 
     fn pawian_config(
@@ -751,28 +714,26 @@ pub(crate) mod io {
     }
 
     /// FSRoot reader and writer specification for laddu datasets.
+    ///
+    /// Infer P1, P2, ... for each input or give final_state_names in slot order.
+    /// If supplied, weight_branch must exist on input and names the output branch.
+    /// The default reads weight if present and always writes weight.
     #[pyfunction]
-    #[pyo3(signature = (*, particles=None, final_state_names=None, tree="nt", prefix="", weight_branch="weight"))]
+    #[pyo3(signature = (*, final_state_names=None, tree="nt", prefix="", weight_branch=None))]
     fn fsroot_format(
         py: Python<'_>,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
-        weight_branch: &str,
+        weight_branch: Option<String>,
     ) -> PyResult<FormatSpecResult> {
-        let names = labels(particles, final_state_names)?;
+        let layout = fsroot_layout(final_state_names, tree, prefix, weight_branch)?;
         build_format(
             py,
             "fsroot",
             "root",
-            Some(fsroot_source_config(
-                names.clone(),
-                tree,
-                prefix,
-                weight_branch,
-            )),
-            Some(fsroot_config(names, tree, prefix, weight_branch)),
+            Some(SourceConfig::FsRoot(layout.clone())),
+            Some(Sink::FsRoot(layout)),
         )
         .map(FormatSpecResult)
     }
@@ -815,16 +776,18 @@ pub(crate) mod io {
     }
 
     /// Configure an FSRoot sink for laddu.Dataset.write_to.
+    ///
+    /// Infer numbered final-state slots or supply final_state_names in output
+    /// order. The prefix applies to four-vectors only. Weights default to weight.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles=None, final_state_names=None, tree="nt", prefix="", weight_branch="weight", output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (path, *, final_state_names=None, tree="nt", prefix="", weight_branch=None, output="auto", chunk_size=None, execution=None))]
     fn fsroot_sink(
         py: Python<'_>,
         path: PathBuf,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
-        weight_branch: &str,
+        weight_branch: Option<String>,
         output: &str,
         chunk_size: Option<usize>,
         execution: Option<ExecutionInput>,
@@ -832,12 +795,12 @@ pub(crate) mod io {
         format_sink(
             py,
             path,
-            fsroot_config(
-                labels(particles, final_state_names)?,
+            Sink::FsRoot(fsroot_layout(
+                final_state_names,
                 tree,
                 prefix,
                 weight_branch,
-            ),
+            )?),
             "fsroot",
             "root",
             output,
@@ -920,25 +883,29 @@ pub(crate) mod io {
     }
 
     /// Read an FSRoot nt tree into a laddu dataset.
+    ///
+    /// Infer numbered particles from complete En, Px, Py and Pz branch sets
+    /// or name them in order with final_state_names. Accept Float_t or Double_t
+    /// per branch. Use weight if present, otherwise unit weights. An explicitly
+    /// requested weight_branch must exist.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles=None, final_state_names=None, tree="nt", prefix="", weight_branch="weight", cache="fastest", execution=None))]
+    #[pyo3(signature = (path, *, final_state_names=None, tree="nt", prefix="", weight_branch=None, cache="fastest", execution=None))]
     fn read_fsroot(
         py: Python<'_>,
         path: PathBuf,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
-        weight_branch: &str,
+        weight_branch: Option<String>,
         cache: &str,
         execution: Option<ExecutionInput>,
     ) -> PyResult<DatasetResult> {
-        let source = fsroot_source_config(
-            labels(particles, final_state_names)?,
+        let source = SourceConfig::FsRoot(fsroot_layout(
+            final_state_names,
             tree,
             prefix,
             weight_branch,
-        );
+        )?);
         read_dataset(
             py,
             path,
@@ -1023,18 +990,21 @@ pub(crate) mod io {
         .map(WriteResult)
     }
 
-    /// Write a laddu dataset to an FSRoot tree.
+    /// Write a laddu dataset to an FSRoot tree with Double_t branches.
+    ///
+    /// Infer consecutive final_1, final_2, ... columns or a single particle.
+    /// Use final_state_names to select and order custom columns. The prefix
+    /// applies to momentum branches only. Weights default to weight.
     #[pyfunction]
-    #[pyo3(signature = (dataset, path, *, particles=None, final_state_names=None, tree="nt", prefix="", weight_branch="weight", output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (dataset, path, *, final_state_names=None, tree="nt", prefix="", weight_branch=None, output="auto", chunk_size=None, execution=None))]
     fn write_fsroot(
         py: Python<'_>,
         dataset: DatasetInput,
         path: PathBuf,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         prefix: &str,
-        weight_branch: &str,
+        weight_branch: Option<String>,
         output: &str,
         chunk_size: Option<usize>,
         execution: Option<ExecutionInput>,
@@ -1043,12 +1013,12 @@ pub(crate) mod io {
             py,
             dataset.0.bind(py),
             path,
-            fsroot_config(
-                labels(particles, final_state_names)?,
+            Sink::FsRoot(fsroot_layout(
+                final_state_names,
                 tree,
                 prefix,
                 weight_branch,
-            ),
+            )?),
             "fsroot",
             "root",
             output,
