@@ -8,7 +8,11 @@ Run from the gluex-rs checkout with gluex-rs and laddu 0.34 installed.
 python examples/ksks_regularization.py
 ```
 
-The output shows the penalty scan, the unpenalized refits ranked by their validation scores, and the selected coefficients alongside the test score. Pass `--json` for JSON lines with all scan magnitudes and fit records. To change the generated sample, use `--seed`. To compare more events and a different magnitude cutoff, run:
+The example reports the full model followed by each distinct wave set in the order it first appeared in the scan. Each row shows the number of free parameters, training and validation scores, AIC, BIC, and fit status. You decide which wave set to use.
+
+Use `--criterion validation`, `--criterion aic`, or `--criterion bic` to sort the refits by one column. Sorting only changes the order of the rows. Use `--json` to inspect the scan magnitudes and fitted parameters for every converged refit.
+
+Use `--seed` to change the generated sample. For example, this command doubles the sample sizes and changes the magnitude cutoff.
 
 ```console
 python examples/ksks_regularization.py --sample-scale 2 --magnitude-cutoff 0.10
@@ -23,16 +27,19 @@ The base seed generates the accepted MC. The next three seeds generate independe
 1. **Fix the scale.** The shape-only `laddu.NLL` depends on relative intensities. The GlueX model fixes the `S+0+` reference magnitude to one and its phase to zero.
 2. **Scan the penalties on the training sample.** `laddu.LassoPenalty` penalizes the absolute values of the free wave magnitudes, and `laddu.RidgePenalty` penalizes their squares. The phases remain free. Each scan row shows the strength, convergence status, proposed waves, and the unpenalized training objective evaluated at the penalized solution. [laddu likelihoods and penalties](https://github.com/denehoffman/laddu/blob/v0.34.0/docs/tutorials/likelihoods.md)
 3. **Refit the candidate wave sets.** The example keeps the reference wave and every wave whose penalized magnitude meets the cutoff, which defaults to 0.05. Include the full model as a baseline. Rebuild each distinct candidate model and fit it on the training sample with the penalty removed. Dropping a wave this way removes both its magnitude and phase from the fit. A reference-only model is already fixed.
-4. **Choose by validation objective.** Evaluate the unpenalized refits on the same validation events and select the lowest valid score. Score that fitted model once on the separate test sample. The reported `*_nll` values use laddu's `−2 ln L` convention. Compare objectives within a shared sample and normalization convention.
+4. **Compare the refits.** Validation evaluates each fitted model on the same independent events. AIC and BIC use the unpenalized training fit through `FitResult.aic` and `FitResult.bic`. This toy has one observed row per physical event. The reported `*_nll` values use laddu's `Q = −2 ln L` convention. Compare values within a column so the sample and likelihood convention stay the same.
 
-The refit table and JSON include both information criteria from
-`FitResult.aic` and `FitResult.bic`. The scores
-use the shared training sample and its unpenalized fit. Choose a criterion
-with `--criterion aic` or `--criterion bic`. The validation and test scores
-are still reported. Use the same observation set and likelihood convention
-when comparing fits. This toy uses one observed row per physical event.
+With the default seed, the two-wave and three-wave refits differ in validation Q by about `9 × 10⁻⁸`. The extra `D+0+` wave passed the cutoff during the scan, then its magnitude went to zero in the unpenalized refit. Its magnitude and phase still count as free parameters in the model. The phase has no physical meaning at zero magnitude.
 
-With the default seed, the scan proposes the injected two-wave model. The table also shows a three-wave refit with almost the same validation score and an extra `D+0+` whose refitted magnitude is zero. The script marks the smallest numerical validation score with `*`. Look at the score differences and the selected coefficients together to see what changed between the models. The strength grid and magnitude cutoff are choices for this toy.
+## Evaluate a wave set on the test sample
+
+Once you have chosen a wave set, rerun with the same seed, sample scale, and cutoff. Pass all the labels from that row, including the reference wave, separated by spaces. This command tests the injected pair with the default settings.
+
+```console
+python examples/ksks_regularization.py --test-waves S+0+ D+2+
+```
+
+Only the requested refit is scored on the test events. The report prints its fitted coefficients and test Q. In the JSON output, only that refit has a `test_nll` field. Reserve this step for the final check so the test events stay independent of your choice.
 
 Guegan et al. discuss regularization as a way to select amplitudes in a Dalitz-plot analysis. [Model selection for amplitude analysis](https://arxiv.org/abs/1505.05133)
 

@@ -1,14 +1,17 @@
-"""Scan regularization and refit the selected waves in a toy GlueX mass bin."""
+"""Compare regularized wave proposals and their unpenalized refits in a toy GlueX mass bin."""
 
 from __future__ import annotations
 
 import argparse
 import json
 from math import inf, isfinite
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import gluex
 import laddu as ld
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
 
 DAUGHTERS = ("k_short_1", "k_short_2")
 REFERENCE = gluex.pwa.TwoPseudoscalarWave(l=ld.L(0), m=ld.M(0), reflectivity=ld.Parity.POSITIVE)
@@ -89,9 +92,23 @@ def make_samples(
     return training, validation, test, accepted_mc
 
 
+def match_test_waves(
+    requested: Sequence[str] | None, candidates: Iterable[tuple[str, ...]],
+) -> tuple[str, ...] | None:
+    """Match a complete candidate in any order, preserving the model's wave order."""
+    if requested is None:
+        return None
+    names = sorted(requested)
+    for labels in candidates:
+        if sorted(labels) == names:
+            return labels
+    msg = "use the complete list of waves from one refit, including the reference wave"
+    raise ValueError(msg)
+
+
 def run(
     seed: int, *, sample_scale: int = 1, magnitude_cutoff: float = MAGNITUDE_CUTOFF,
-    criterion: Criterion = "validation",
+    criterion: Criterion | None = None, test_waves: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
 
@@ -142,7 +159,8 @@ def run(
             if result.converged and isfinite(result.objective):
                 supports.setdefault(labels, active)
 
-    best_score, best = inf, None
+    requested = match_test_waves(test_waves, supports)
+    refits: list[dict[str, Any]] = []
     for labels, waves in supports.items():
         candidate = photoproduction(channel, waves)
         training_likelihood = ld.Likelihood(
@@ -161,41 +179,39 @@ def run(
             validation_nll = validation_likelihood.nll(parameters)
             # The fixed model has no complexity penalty and needs no optimizer.
             aic, bic = (training_nll, training_nll) if refit is None else (refit.aic, refit.bic)
-            score = {"validation": validation_nll, "aic": aic, "bic": bic}[criterion]
-            if score is not None and isfinite(score) and score < best_score:
-                best_score = score
-                best = (labels, candidate, parameters, validation_nll, aic, bic)
-        report(
-            "refit", active_waves=labels, seed=fit_seed, converged=converged,
-            outcome="fixed" if refit is None else refit.outcome,
-            training_nll=training_nll, validation_nll=validation_nll, aic=aic, bic=bic,
-        )
+        row: dict[str, Any] = {
+            "stage": "refit", "active_waves": labels, "seed": fit_seed,
+            "converged": converged, "outcome": "fixed" if refit is None else refit.outcome,
+            "n_parameters": len(candidate.parameter_names),
+            "parameters": parameters if converged else None,
+            "training_nll": training_nll, "validation_nll": validation_nll, "aic": aic, "bic": bic,
+        }
+        if labels == requested:
+            if not converged:
+                msg = "the requested wave set did not converge"
+                raise ValueError(msg)
+            test_likelihood = ld.Likelihood(
+                [ld.NLL(candidate, data=test, accepted_mc=accepted_mc)], execution=EXECUTION,
+            )
+            row["test_nll"] = test_likelihood.nll(parameters)
+        refits.append(row)
 
-    if best is None:
-        msg = f"no unpenalized refit produced a usable {criterion} score"
-        raise RuntimeError(msg)
-    labels, candidate, parameters, validation_nll, aic, bic = best
-    test_likelihood = ld.Likelihood(
-        [ld.NLL(candidate, data=test, accepted_mc=accepted_mc)], execution=EXECUTION,
-    )
-    report(
-        "selected", active_waves=labels, parameters=parameters,
-        criterion=criterion, validation_nll=validation_nll, aic=aic, bic=bic,
-        test_nll=test_likelihood.nll(parameters),
-    )
+    if criterion is not None:
+        key = "validation_nll" if criterion == "validation" else criterion
+        refits.sort(key=lambda row: row[key] if row[key] is not None else inf)
+    records.extend(refits)
     return records
 
 
-def format_score(score: float | None) -> str:
-    return f"{score:.4f}" if score is not None else "-"
+def format_score(score: float | None, digits: int = 4) -> str:
+    return f"{score:.{digits}f}" if score is not None else "-"
 
 
 def print_report(records: list[dict[str, Any]]) -> None:
     samples = records[0]
-    selected = records[-1]
     signal_magnitude = f"{SIGNAL.label}_magnitude"
     signal_phase = f"{SIGNAL.label}_phase"
-    print("GlueX kaon-pair wave selection")
+    print("GlueX kaon-pair wave comparison")
     print(f"Seeds  samples {samples['seed']}  fits {samples['fit_seed']}")
     print(
         f"Events  training {samples['training']:,}  validation {samples['validation']:,}"
@@ -217,41 +233,49 @@ def print_report(records: list[dict[str, Any]]) -> None:
                 f"  {row['outcome']:<11} {waves}"
             )
 
-    criterion = selected["criterion"]
-    score_key = "validation_nll" if criterion == "validation" else criterion
-    score_name = "validation Q" if criterion == "validation" else criterion.upper()
-    print(f"\n2. Unpenalized refits (* lowest {score_name})")
-    print(f"  {'Train Q':>12} {'Validation Q':>13} {'AIC':>12} {'BIC':>12}  {'Fit status':<11} Waves")
-    refits = sorted(
-        (row for row in records if row["stage"] == "refit"),
-        key=lambda row: row[score_key] if row[score_key] is not None else inf,
+    print("\n2. Unpenalized refits")
+    print(
+        f"{'Free params':>11} {'Train Q':>12} {'Validation Q':>16}"
+        f" {'AIC':>12} {'BIC':>12}  {'Fit status':<11} Waves"
     )
+    refits = [row for row in records if row["stage"] == "refit"]
     for row in refits:
-        score = row["validation_nll"]
-        mark = "*" if row["active_waves"] == selected["active_waves"] else " "
         waves = ", ".join(row["active_waves"])
         print(
-            f"{mark} {format_score(row['training_nll']):>12} {format_score(score):>13}"
+            f"{row['n_parameters']:>11} {format_score(row['training_nll']):>12}"
+            f" {format_score(row['validation_nll'], 8):>16}"
             f" {format_score(row['aic']):>12} {format_score(row['bic']):>12}  {row['outcome']:<11} {waves}"
         )
+    print("\nQ = -2 ln L without the penalty. Compare scores within the same sample.")
 
-    print(f"\n3. Selected fit on held-out test events (Q = {selected['test_nll']:.4f})")
+    tested = next((row for row in refits if "test_nll" in row), None)
+    if tested is None:
+        print("Use --test-waves with the wave labels from one row to evaluate it on the held-out sample.")
+        return
+
+    print(f"\n3. Requested fit on held-out test events (Q = {tested['test_nll']:.4f})")
     print(f"{'Wave':<7} {'Magnitude':>10} {'Phase [rad]':>13}")
-    for wave in selected["active_waves"]:
-        magnitude = selected["parameters"].get(f"{wave}_magnitude", 1.0)
-        phase = selected["parameters"].get(f"{wave}_phase")
+    for wave in tested["active_waves"]:
+        magnitude = tested["parameters"].get(f"{wave}_magnitude", 1.0)
+        phase = tested["parameters"].get(f"{wave}_phase")
         phase_text = f"{phase:.6f}" if phase is not None else "0 (fixed)"
         if magnitude == 0.0:
             phase_text = "undefined"
         print(f"{wave:<7} {magnitude:>10.6f} {phase_text:>13}")
-    print("\nQ = -2 ln L without the penalty. Compare scores within the same sample.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=73, help="base random seed")
     parser.add_argument("--sample-scale", type=int, default=1, help="multiply data and MC event counts")
-    parser.add_argument("--criterion", choices=("validation", "aic", "bic"), default="validation")
+    parser.add_argument(
+        "--criterion", choices=("validation", "aic", "bic"),
+        help="sort the refit table by this score (default: scan order)",
+    )
+    parser.add_argument(
+        "--test-waves", nargs="+", metavar="WAVE",
+        help="evaluate one refit on the held-out sample, e.g. --test-waves S+0+ D+2+",
+    )
     parser.add_argument(
         "--magnitude-cutoff", type=float, default=MAGNITUDE_CUTOFF,
         help="minimum relative magnitude for proposing a wave (default: %(default)g)",
@@ -264,10 +288,13 @@ def main() -> None:
         parser.error("--sample-scale must be a positive integer")
     if not isfinite(args.magnitude_cutoff) or args.magnitude_cutoff < 0:
         parser.error("--magnitude-cutoff must be finite and nonnegative")
-    records = run(
-        args.seed, sample_scale=args.sample_scale, magnitude_cutoff=args.magnitude_cutoff,
-        criterion=args.criterion,
-    )
+    try:
+        records = run(
+            args.seed, sample_scale=args.sample_scale, magnitude_cutoff=args.magnitude_cutoff,
+            criterion=args.criterion, test_waves=args.test_waves,
+        )
+    except ValueError as error:
+        parser.error(str(error))
     if args.json:
         for record in records:
             print(json.dumps(record, allow_nan=False))
