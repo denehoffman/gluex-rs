@@ -40,9 +40,34 @@ def unit(vector):
     return vector / np.linalg.norm(vector)
 
 
+def test_reaction_lookup_requires_a_unique_selection(tmp_path: Path) -> None:
+    config = AmpToolsConfig(config_file(tmp_path, 'fit example\n'))
+    assert config.reactions == []
+    with pytest.raises(ValueError, match='config contains no reactions'):
+        config.reaction()
+
+    config = AmpToolsConfig(config_file(tmp_path, 'reaction first beam proton\n'))
+    with pytest.raises(ValueError, match=r'unknown reaction "other".*first'):
+        config.reaction('other')
+
+    config = AmpToolsConfig(config_file(tmp_path, 'loop R second first\nreaction R beam proton\n'))
+    assert [reaction.name for reaction in config.reactions] == ['second', 'first']
+    assert config.reaction(name='first').name == 'first'
+    with pytest.raises(ValueError, match=r'multiple reactions.*second, first'):
+        config.reaction()
+    with pytest.raises(ValueError, match=r'unknown reaction.*second, first') as error:
+        config.reaction('First')
+    with pytest.raises(ValueError) as model_error:
+        config.to_laddu(reaction='First')
+    assert str(model_error.value) == str(error.value)
+
+
 def test_config_reaction_event_format_round_trips_in_model_order(tmp_path: Path) -> None:
     config = AmpToolsConfig(config_file(tmp_path, 'reaction pippim beam proton pi+ pi-\n'))
-    event_format = config.reactions[0].event_format(tree='events', pol_in_beam=True)
+    reaction = config.reaction()
+    assert reaction.name == 'pippim'
+    assert config.reaction('pippim').particles == reaction.particles
+    event_format = reaction.event_format(tree='events', pol_in_beam=True)
     events = dataset([(FIRST, SECOND)], [1.2])
     path = tmp_path / 'events.root'
     assert event_format.write(events, path).events == 1
@@ -334,6 +359,6 @@ def test_source_located_errors(tmp_path: Path) -> None:
     path = config_file(tmp_path, 'reaction r beam recoil\nsum r s\ninclude unsupported.cfg\n')
     (tmp_path / 'unsupported.cfg').write_text('amplitude r::s::a CustomAmplitude\n', encoding='utf-8')
     config = AmpToolsConfig(path)
-    assert config.reactions[0].sums[0].amplitudes[0].factors[0].class_name == 'CustomAmplitude'
+    assert config.reaction().sums[0].amplitudes[0].factors[0].class_name == 'CustomAmplitude'
     with pytest.raises(ValueError, match=r'unsupported\.cfg:1: CustomAmplitude: unsupported amplitude class'):
         config.to_laddu()

@@ -150,7 +150,7 @@ The first implementation uses `γp → K_S K_S p` as the worked channel. A disti
 
 ### 6. AmpTools configuration import
 
-**Implemented first importer.** `gluex.amptools.AmpToolsConfig(path).to_laddu()` translates expanded fit directives and common GlueX factors. It exposes source locations and keeps the dataset declarations available alongside each reaction. [AmpTools configuration guide](amptools.md)
+**Implemented first importer.** `gluex.amptools.AmpToolsConfig(path).to_laddu()` translates expanded fit directives and common GlueX factors. Use `config.reaction()` for a single reaction or `config.reaction(name)` to select one by its expanded name. `config.reactions` keeps all reactions in declaration order with their source locations and dataset declarations. [AmpTools configuration guide](amptools.md)
 
 **Approved entry point.** `gluex.amptools.AmpToolsConfig(path)` returns an inspectable config with source locations, reaction and coherent-sum declarations, amplitude factors, and dataset roles. `config.to_laddu()` returns an ordered mapping from reaction names to `laddu.Model` objects, including for a single reaction. `config.to_laddu(reaction=...)` returns that specific model. Use consistent parameter names for coefficient ties across the models. Callers compose their likelihood in laddu with the datasets and normalization appropriate to each reaction.
 
@@ -170,11 +170,11 @@ PAWIAN fits that exercise reflectivity, decay dynamics, and parameters shared
 across channels. [PAWIAN event I/O](format-io.md) remains available through
 `gluex.io`.
 
-### 8. AmpTools event writer
+### 8. AmpTools event I/O
 
 **Implemented.** The Python writer and reusable laddu format stream native `kin` trees by batch, preserving the requested final-state order and signed weights. Output files are published atomically. The optional `root-io` extra provides uproot and Awkward. [Writing AmpTools events](format-io.md#amptools-events)
 
-**Approved writer API.** Add `gluex.io.write_amptools()` and make `gluex.io.amptools_format()` writable. Use the declared final-state column order for the native `kin` tree. Preserve event weights and the physical beam four-vector by default. `pol_in_beam=True` explicitly encodes linear polarization for the eventwise AmpTools `Zlm` convention, matching the reader's option. [Existing AmpTools reader](format-io.md)
+**Approved API.** Infer the final-state count from `NumFinalState` and check it on every row. Use ordered `final_state_names` for empty input or ambiguous output, or take the layout from `config.reaction().event_format()`. Select a required `Float_t` input weight with `weight_branch=` on `read_amptools()` or `input_weight_branch=` on a format. Always write weights to `Weight`. Preserve physical beam momentum by default and use `pol_in_beam=True` for eventwise `Zlm` polarization.
 
 **Verified counted-array workaround.** oxyroot 0.1.25 leaves writing a variable-length leaf count unimplemented. An uproot `mktree()` writer can group the four final-state `float32` arrays as one jagged record, with a single counter named `NumFinalState` and the native branch names. A scratch file written in two batches passed ROOT 6.40's check that all four `Float_t` leaves point to the same `Int_t` counter. The Hall D `ROOTDataReader` compiled against ROOT 6.40 read both rows with the expected beam, ordered final-state vectors, and signed weights. The installed gluex-rs reader also loaded both rows and their weights in separate default and streaming reads. Use this layout as the reference for the Python writer. [oxyroot leaf writer](https://docs.rs/crate/oxyroot/0.1.25/source/src/rtree/leaf.rs), [uproot TTree writer](https://uproot.readthedocs.io/en/latest/uproot.writing.writable.WritableTree.html)
 

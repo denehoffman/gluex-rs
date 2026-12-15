@@ -14,19 +14,36 @@ for reaction in config.reactions:
     for reader in reaction.datasets:
         print(reader.keyword, reader.arguments)
 
-models = config.to_laddu()
-model = config.to_laddu(reaction="EtaPi0")
-reaction = next(reaction for reaction in config.reactions if reaction.name == "EtaPi0")
+reaction = config.reaction("EtaPi0")
 event_format = reaction.event_format(pol_in_beam=True)
 data = event_format.read("data.root")
+model = config.to_laddu(reaction=reaction.name)
 ```
 
-`to_laddu()` returns a dict of native laddu models in reaction declaration
-order. Pass `reaction=` for a single model. Models read `beam` at AmpTools index
-zero and `final_1`, `final_2`, and so on for particles in config order. Use
-`reaction.event_format()` to read or write with those names and the particle
-count in the reaction declaration. Pass `pol_in_beam=True` when polarization
-is encoded in the beam branches. [AmpTools event I/O](format-io.md)
+Use `config.reaction()` when the config declares exactly one reaction.
+For simultaneous fits, pass the exact name after loop expansion, as in
+`config.reaction("EtaPi0")`. A missing or ambiguous selection raises
+`ValueError` and lists the available names. You can inspect a reaction
+even if its amplitude classes cannot be translated to laddu.
+
+`config.to_laddu()` still returns a dict of all models in declaration
+order, even for a single reaction. Pass `reaction=` for one model.
+
+Models read `beam` at AmpTools index zero and `final_1`, `final_2`, and so on
+for particles in config order. Use `reaction.event_format()` to read or write
+with those names and the particle count in the reaction declaration.
+Pass `pol_in_beam=True` when polarization is encoded in the beam branches.
+
+If one sample uses a different weight branch, select it just for that sample.
+The format requires a `Float_t` input branch with the specified name. Writing
+always puts the weights in `Weight`. [AmpTools event I/O](format-io.md#amptools-events)
+
+```python
+weighted = reaction.event_format(pol_in_beam=True, input_weight_branch="sWeight")
+data = weighted.read("weighted.root")
+weighted.write(data, "standard.root")
+mc = event_format.read("accepted.root")
+```
 
 Read data and MC separately and choose the corresponding laddu likelihood
 terms. The reader class, arguments, and `normintfile` are available for

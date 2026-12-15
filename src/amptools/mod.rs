@@ -212,6 +212,48 @@ impl AmpToolsConfig {
         }
         inspect(path, expanded)
     }
+
+    /// Return the named reaction, or the only reaction when the name is omitted.
+    ///
+    /// # Errors
+    /// Returns an error if the name is unknown or the selection is ambiguous or empty.
+    pub fn reaction(&self, name: Option<&str>) -> Result<&Reaction, ConfigError> {
+        match self.selected_reactions(name)? {
+            [reaction] => Ok(reaction),
+            _ => Err(self.selection_error("multiple reactions, specify a name")),
+        }
+    }
+
+    fn selected_reactions(&self, name: Option<&str>) -> Result<&[Reaction], ConfigError> {
+        if self.reactions.is_empty() {
+            return Err(self.selection_error("config contains no reactions"));
+        }
+        let Some(name) = name else {
+            return Ok(&self.reactions);
+        };
+        self.reactions
+            .iter()
+            .find(|reaction| reaction.name == name)
+            .map(std::slice::from_ref)
+            .ok_or_else(|| self.selection_error(&format!("unknown reaction {name:?}")))
+    }
+
+    fn selection_error(&self, reason: &str) -> ConfigError {
+        let location = SourceLocation {
+            path: self.path.clone(),
+            line: 1,
+        };
+        if self.reactions.is_empty() {
+            return location.error(reason);
+        }
+        let names = self
+            .reactions
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        location.error(format!("{reason}. Available reactions: {names}"))
+    }
 }
 
 fn load(

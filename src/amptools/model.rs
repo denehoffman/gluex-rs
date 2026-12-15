@@ -97,25 +97,10 @@ impl AmpToolsConfig {
         &self,
         reaction: Option<&str>,
     ) -> Result<Vec<(&Reaction, Expr)>, ConfigError> {
-        let location = SourceLocation {
-            path: self.path.clone(),
-            line: 1,
-        };
-        let selected: Vec<_> = match reaction {
-            None => self.reactions.iter().collect(),
-            Some(name) => vec![
-                self.reactions
-                    .iter()
-                    .find(|value| value.name == name)
-                    .ok_or_else(|| location.error(format!("unknown reaction {name:?}")))?,
-            ],
-        };
-        if selected.is_empty() {
-            return Err(location.error("config contains no reactions"));
-        }
+        let selected = self.selected_reactions(reaction)?;
         let translation = Translation::new(self)?;
         selected
-            .into_iter()
+            .iter()
             .map(|reaction| Ok((reaction, translation.intensity(reaction)?)))
             .collect()
     }

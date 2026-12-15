@@ -127,6 +127,10 @@ pub(crate) mod io {
                 "particles must match the length of final_state_names",
             ));
         }
+        checked_names(names)
+    }
+
+    fn checked_names(names: Vec<String>) -> PyResult<Vec<String>> {
         if names.is_empty()
             || names
                 .iter()
@@ -168,7 +172,8 @@ pub(crate) mod io {
     #[derive(Clone)]
     enum SourceConfig {
         AmpTools {
-            names: Vec<String>,
+            names: Option<Vec<String>>,
+            weight_branch: Option<String>,
             tree: String,
             pol_in_beam: bool,
         },
@@ -194,11 +199,19 @@ pub(crate) mod io {
                     names,
                     tree,
                     pol_in_beam,
-                } => Source::AmpTools(
-                    AmpToolsSource::new(path, names.clone())
+                    weight_branch,
+                } => {
+                    let mut source = AmpToolsSource::new(path)
                         .with_tree(tree)
-                        .with_pol_in_beam(*pol_in_beam),
-                ),
+                        .with_pol_in_beam(*pol_in_beam);
+                    if let Some(names) = names {
+                        source = source.with_final_state_names(names.clone());
+                    }
+                    if let Some(branch) = weight_branch {
+                        source = source.with_weight_branch(branch);
+                    }
+                    Source::AmpTools(source)
+                }
                 Self::FsRoot {
                     names,
                     tree,
@@ -240,7 +253,7 @@ pub(crate) mod io {
     #[derive(Clone)]
     enum Sink {
         AmpTools {
-            names: Vec<String>,
+            names: Option<Vec<String>>,
             tree: String,
             pol_in_beam: bool,
         },
@@ -277,7 +290,7 @@ pub(crate) mod io {
                         &path,
                         batches,
                         schema,
-                        names,
+                        names.as_deref(),
                         tree,
                         *pol_in_beam,
                     );
@@ -400,9 +413,16 @@ pub(crate) mod io {
                 names,
                 tree,
                 pol_in_beam,
+                weight_branch,
             } = source
-                && let Some(batches) =
-                    super::super::amptools_root::read(&path, plan, names, tree, *pol_in_beam)?
+                && let Some(batches) = super::super::amptools_root::read(
+                    &path,
+                    plan,
+                    names.as_deref(),
+                    tree,
+                    *pol_in_beam,
+                    weight_branch.as_deref(),
+                )?
             {
                 return Ok(batches);
             }
@@ -703,21 +723,24 @@ pub(crate) mod io {
 
     /// AmpTools reader and writer specification for laddu datasets.
     ///
-    /// Writing requires the optional `root-io` extra.
+    /// Infer the final state per file or supply ordered final_state_names.
+    /// input_weight_branch selects a required Float_t branch on read only.
+    /// Writing always uses Weight and requires the optional `root-io` extra.
     #[pyfunction]
-    #[pyo3(signature = (*, particles=None, final_state_names=None, tree="kin", pol_in_beam=false))]
+    #[pyo3(signature = (*, final_state_names=None, tree="kin", pol_in_beam=false, input_weight_branch=None))]
     pub(crate) fn amptools_format(
         py: Python<'_>,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         pol_in_beam: bool,
+        input_weight_branch: Option<String>,
     ) -> PyResult<FormatSpecResult> {
-        let names = labels(particles, final_state_names)?;
+        let names = final_state_names.map(checked_names).transpose()?;
         let source = SourceConfig::AmpTools {
             names: names.clone(),
             tree: tree.into(),
             pol_in_beam,
+            weight_branch: input_weight_branch,
         };
         let sink = Sink::AmpTools {
             names,
@@ -861,22 +884,28 @@ pub(crate) mod io {
     }
 
     /// Read an AmpTools kin tree into a laddu dataset.
+    ///
+    /// Infer final_1, final_2, ... from NumFinalState, or supply ordered
+    /// final_state_names for custom labels or an empty tree. An explicit
+    /// weight_branch must exist and be Float_t. By default read Weight if
+    /// present and use unit weights otherwise.
     #[pyfunction]
-    #[pyo3(signature = (path, *, particles=None, final_state_names=None, tree="kin", pol_in_beam=false, cache="fastest", execution=None))]
+    #[pyo3(signature = (path, *, final_state_names=None, tree="kin", pol_in_beam=false, weight_branch=None, cache="fastest", execution=None))]
     fn read_amptools(
         py: Python<'_>,
         path: PathBuf,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         pol_in_beam: bool,
+        weight_branch: Option<String>,
         cache: &str,
         execution: Option<ExecutionInput>,
     ) -> PyResult<DatasetResult> {
         let source = SourceConfig::AmpTools {
-            names: labels(particles, final_state_names)?,
+            names: final_state_names.map(checked_names).transpose()?,
             tree: tree.into(),
             pol_in_beam,
+            weight_branch,
         };
         read_dataset(
             py,
@@ -958,15 +987,16 @@ pub(crate) mod io {
 
     /// Write a laddu dataset to a native AmpTools TTree (requires the `root-io` extra).
     ///
+    /// Write numbered final-state slots in index order. Use final_state_names
+    /// to choose or order other four-vectors. Weights always go to Weight.
     /// By default the beam four-vector is preserved. Set `pol_in_beam=True` to
     /// store linear polarization from the dataset in the transverse beam branches.
     #[pyfunction]
-    #[pyo3(signature = (dataset, path, *, particles=None, final_state_names=None, tree="kin", pol_in_beam=false, output="auto", chunk_size=None, execution=None))]
+    #[pyo3(signature = (dataset, path, *, final_state_names=None, tree="kin", pol_in_beam=false, output="auto", chunk_size=None, execution=None))]
     fn write_amptools(
         py: Python<'_>,
         dataset: DatasetInput,
         path: PathBuf,
-        particles: Option<usize>,
         final_state_names: Option<Vec<String>>,
         tree: &str,
         pol_in_beam: bool,
@@ -975,7 +1005,7 @@ pub(crate) mod io {
         execution: Option<ExecutionInput>,
     ) -> PyResult<WriteResult> {
         let sink = Sink::AmpTools {
-            names: labels(particles, final_state_names)?,
+            names: final_state_names.map(checked_names).transpose()?,
             tree: tree.into(),
             pol_in_beam,
         };

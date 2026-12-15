@@ -26,13 +26,13 @@ data = fsroot.read("events.root", cache="streaming")
 data.write_to(gluex.io.pawian_sink("copy.dat", particles=3, weights=True))
 ```
 
-FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momentum and weight branches must be `Double_t`; native AmpTools momentum branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
+FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. FSRoot momentum and weight branches must be `Double_t`. AmpTools momentum and weight branches must be `Float_t`. Pawian has explicit options for event weights, polarization, momentum order, and GeV or MeV units. Its input reader infers a z-axis photon beam and stationary proton target and checks momentum balance. Polarization angles are radians.
 
-Pass `final_state_names=` to set the column order and infer the particle
-count. Pass `particles=` alone to use `final_1`, `final_2`, and so on.
-When both arguments are supplied, their counts must agree.
+For FSRoot and Pawian, pass `final_state_names=` to set the column order or
+`particles=` to use `final_1`, `final_2`, and so on. When you supply both,
+their counts must agree. AmpTools infers the count from the file.
 
-FSRoot and AmpTools readers assemble batches of up to 4,096 events and honor smaller `chunk_size=` values passed to `data.batches()`. Use `cache="streaming"` to consume batches directly. Each branch used by the reader must agree with the tree's entry count. AmpTools also checks each final-state array against `NumFinalState` for the same entry. An absent weight branch gives every event unit weight. Errors identify the file, tree, branch, and affected zero-based entry when known.
+FSRoot and AmpTools readers assemble batches of up to 4,096 events and honor smaller `chunk_size=` values passed to `data.batches()`. Use `cache="streaming"` to consume batches directly. Each branch used by the reader must agree with the tree's entry count. AmpTools also checks each final-state array against `NumFinalState` for the same entry. An absent default weight branch gives every event unit weight. Errors identify the file, tree, branch, and affected zero-based entry when known.
 
 FSRoot export writes the beam four-vector, one or more final-state four-vectors, and the weight. In FSRoot, calculate squared invariant masses from the four-vectors using expressions like `MASS2(1,2)` for the first two final-state particles.
 
@@ -46,24 +46,52 @@ The Pawian reader decodes successive batches of up to 4,096 events and honors sm
 
 ## AmpTools events
 
-Install `gluex-rs[root-io]` to write AmpTools event files with uproot and Awkward. Pass the final-state four-vector names in the order used by the AmpTools reaction. The default names are `final_1`, `final_2`, and so on.
+`read_amptools()` takes the particle count from the first event's
+`NumFinalState` and checks it on every subsequent event, including across
+batches. The columns are `beam`, `target`, `final_1`, `final_2`, and so on.
+Supply `final_state_names=` in reaction order to label the slots or to read
+an empty tree. The AmpTools functions no longer take `particles=`.
 
 ```python
-result = gluex.io.write_amptools(
-    data,
-    "events.root",
-    final_state_names=["recoil", "k_plus", "k_minus"],
-)
+data = gluex.io.read_amptools("data.root")
+weighted = gluex.io.read_amptools("weighted.root", weight_branch="sWeight")
+gluex.io.write_amptools(weighted, "standard.root")
 ```
 
-`gluex.io.amptools_format()` accepts the same layout options and works as both `reader=` and `writer=` in `laddu.io.convert()`. Use `tree=` to change the tree name or `chunk_size=` to control the number of events per batch. The writer stores the beam, ordered final-state four-vectors, and signed event weights in native `Float_t` precision. The four final-state arrays share the `Int_t` count branch `NumFinalState`.
+By default the reader uses `Weight` if present and unit weights otherwise.
+An explicit `weight_branch=` must name a separate, existing `Float_t`
+branch. This also applies to `weight_branch="Weight"`. For a reusable
+format, use `gluex.io.amptools_format(input_weight_branch="sWeight")`.
+This setting only affects reads. The writer always stores the selected
+signed weights in `Weight`.
 
-An imported AmpTools reaction also supplies a format through
-`reaction.event_format()`. It uses the number and order of particles in the
-`reaction` directive and assigns the names used by the translated model.
+Install `gluex-rs[root-io]` for writing. The writer recognizes consecutive
+`final_1`, `final_2`, … columns in numeric order or a single named particle.
+If several custom columns are present, specify which ones to include in
+reaction order. This avoids accidentally writing reconstructed parents.
+
+```python
+names = ["recoil", "k_plus", "k_minus"]
+kaons = gluex.io.read_amptools("kaons.root", final_state_names=names)
+result = gluex.io.write_amptools(kaons, "events.root", final_state_names=names)
+```
+
+`gluex.io.amptools_format()` works as both `reader=` and `writer=` in
+`laddu.io.convert()`. Use `tree=` to change the tree name and pass
+`chunk_size=` to the conversion to control the number of events per batch.
+The writer stores beam and final-state four-vectors and weights as `Float_t`.
+The four final-state arrays share the `Int_t` count branch `NumFinalState`.
+[GlueX AmpTools writer](https://github.com/JeffersonLab/halld_sim/blob/5ffd9a1ded7c787160b452d02b1cdd33c69a3785/src/libraries/AMPTOOLS_DATAIO/ROOTDataWriter.cc#L24-L34)
+
+For a single-reaction AmpTools config, use
+`config.reaction().event_format()`. For a simultaneous fit, use
+`config.reaction("EtaPi0").event_format()` with the desired reaction name.
+The format follows the particle count and order in the `reaction` directive
+and assigns the column names used by the translated model.
 [AmpTools config guide](amptools.md)
 
-The Python reader also uses uproot when the extra is installed. This handles counted leaves that oxyroot sometimes misreads when a basket contains as many floats as the whole tree has entries. The Rust reader and Python installations without the extra use oxyroot.
+Python reads batches with uproot and Awkward when the extra is installed.
+The Rust reader and Python installations without the extra use oxyroot.
 
 By default, the reader and writer treat all beam components as physical momentum. With `pol_in_beam=True`, the writer uses the dataset's `polarization_fraction` and `polarization_angle` columns to store `P cos(φ)` and `P sin(φ)` in `Px_Beam` and `Py_Beam` for the AmpTools `Zlm` convention. Reading with that option decodes the polarization and reconstructs a photon beam along positive Z using the stored energy.
 
