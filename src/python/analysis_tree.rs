@@ -5,6 +5,7 @@ use std::{
     vec,
 };
 
+use laddu::data::schema::SchemaColumnNames;
 use numpy::{IntoPyArray, ndarray::Array2};
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 
@@ -35,33 +36,65 @@ const IDS: [(&str, &str); 5] = [
 ];
 const GENERATED_SOURCE_ENTRY: &str = "generated_source_entry";
 
-/// A four-vector branch, optionally reached through a per-combination index branch.
-#[pyclass(module = "gluex.io", frozen, skip_from_py_object)]
-#[derive(Clone)]
-pub(crate) struct AnalysisTreeP4 {
-    #[pyo3(get)]
-    branch: String,
-    #[pyo3(get)]
-    index_branch: Option<String>,
+// All three branch types support the same explicit, optional combination index.
+macro_rules! analysis_branch {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[pyclass(module = "gluex.io", frozen, from_py_object)]
+        #[derive(Clone)]
+        pub(crate) struct $name {
+            #[pyo3(get)]
+            branch: String,
+            #[pyo3(get)]
+            index_branch: Option<String>,
+        }
+
+        #[pymethods]
+        impl $name {
+            #[new]
+            #[pyo3(signature = (branch, *, index_branch = None))]
+            fn new(branch: String, index_branch: Option<String>) -> Self {
+                Self { branch, index_branch }
+            }
+
+            fn __repr__(&self) -> String {
+                format!(
+                    "{}(branch={:?}, index_branch={:?})",
+                    stringify!($name), self.branch, self.index_branch
+                )
+            }
+        }
+    };
 }
 
-#[pymethods]
-impl AnalysisTreeP4 {
-    #[new]
-    #[pyo3(signature = (branch, *, index_branch = None))]
-    fn new(branch: String, index_branch: Option<String>) -> Self {
-        Self {
-            branch,
-            index_branch,
-        }
-    }
+analysis_branch! {
+    /// A four-momentum branch, optionally reached through a per-combination index branch.
+    AnalysisTreeP4
+}
 
-    fn __repr__(&self) -> String {
-        format!(
-            "AnalysisTreeP4(branch={:?}, index_branch={:?})",
-            self.branch, self.index_branch
-        )
-    }
+analysis_branch! {
+    /// A space-time position, optionally reached through a per-combination index branch.
+    ///
+    /// Projecting a slot named `vertex` yields `vertex_t`, `vertex_x`, `vertex_y` and
+    /// `vertex_z` scalar columns in the original tree units.
+    AnalysisTreeX4
+}
+
+analysis_branch! {
+    /// A numeric branch, optionally reached through a per-combination index branch.
+    ///
+    /// Use `AnalysisTreeScalar("ChargedHypo__dEdx_CDC", index_branch="Proton__ChargedIndex")`
+    /// for a shared proton measurement. A plain branch name in `scalars` reads one
+    /// value per combination.
+    AnalysisTreeScalar
+}
+
+#[derive(Clone, FromPyObject, IntoPyObject)]
+enum ScalarSource {
+    #[pyo3(transparent)]
+    Direct(String),
+    #[pyo3(transparent)]
+    Field(AnalysisTreeScalar),
 }
 
 /// Available kinematics for a particle slot in an Analysis Tree.
@@ -72,6 +105,9 @@ pub(crate) struct AnalysisTreeParticle {
     name: String,
     measured: Option<AnalysisTreeP4>,
     fitted: Option<AnalysisTreeP4>,
+    measured_x4: Option<AnalysisTreeX4>,
+    fitted_x4: Option<AnalysisTreeX4>,
+    x4: Option<AnalysisTreeX4>,
 }
 
 #[pymethods]
@@ -98,6 +134,45 @@ impl AnalysisTreeParticle {
         self.fitted
             .clone()
             .ok_or_else(|| invalid(format!("no fitted four-vector for {}", self.name)))
+    }
+
+    #[getter]
+    fn has_measured_x4(&self) -> bool {
+        self.measured_x4.is_some()
+    }
+
+    #[getter]
+    fn has_fitted_x4(&self) -> bool {
+        self.fitted_x4.is_some()
+    }
+
+    #[getter]
+    fn has_x4(&self) -> bool {
+        self.x4.is_some()
+    }
+
+    /// Measured position, including the index for shared beam, charged or neutral hypotheses.
+    #[getter]
+    fn measured_x4(&self) -> PyResult<AnalysisTreeX4> {
+        self.measured_x4
+            .clone()
+            .ok_or_else(|| invalid(format!("no measured position for {}", self.name)))
+    }
+
+    /// Position from the kinematic fit for this combination.
+    #[getter]
+    fn fitted_x4(&self) -> PyResult<AnalysisTreeX4> {
+        self.fitted_x4
+            .clone()
+            .ok_or_else(|| invalid(format!("no fitted position for {}", self.name)))
+    }
+
+    /// The particle's unqualified `__X4` branch, such as a decay vertex.
+    #[getter]
+    fn x4(&self) -> PyResult<AnalysisTreeX4> {
+        self.x4
+            .clone()
+            .ok_or_else(|| invalid(format!("no {}__X4 position branch", self.name)))
     }
 }
 
@@ -168,10 +243,17 @@ struct ReactionProjection {
 /// Use `inspect_tree` to find particle slots and their measured and fitted four-vectors.
 /// Standard fields default to the available fit diagnostics, RF timing, and measured beam
 /// position and time. Target-center Z is included when the tree records it.
+/// Use `x4s` for positions and `scalars` for numeric values. Scalar sources can be
+/// a branch name per combination or an `AnalysisTreeScalar` with a shared index.
+/// Both work with explicit momenta and reaction-derived schemas.
 #[pyclass(module = "gluex.io", frozen, skip_from_py_object)]
 #[derive(Clone)]
 pub(crate) struct AnalysisTreeSchema {
     p4s: Vec<(String, AnalysisTreeP4)>,
+    #[pyo3(get)]
+    x4s: BTreeMap<String, AnalysisTreeX4>,
+    #[pyo3(get)]
+    scalars: BTreeMap<String, ScalarSource>,
     #[pyo3(get)]
     standard_fields: Vec<AnalysisTreeStandardField>,
     reaction: Option<ReactionProjection>,
@@ -188,7 +270,9 @@ impl AnalysisTreeSchema {
         reaction=None,
         tree=None,
         kinematics=None,
-        standard_fields=None
+        standard_fields=None,
+        x4s=None,
+        scalars: "dict[str, str | AnalysisTreeScalar] | None" = None
     ))]
     fn new(
         p4s: Option<&Bound<'_, PyDict>>,
@@ -196,6 +280,8 @@ impl AnalysisTreeSchema {
         tree: Option<&AnalysisTreeInspection>,
         kinematics: Option<AnalysisTreeKinematics>,
         standard_fields: Option<Vec<AnalysisTreeStandardField>>,
+        x4s: Option<BTreeMap<String, AnalysisTreeX4>>,
+        scalars: Option<BTreeMap<String, ScalarSource>>,
     ) -> PyResult<Self> {
         let (p4s, reaction) = match (p4s, reaction, tree, kinematics) {
             (Some(p4s), None, None, None) => (explicit_p4s(p4s)?, None),
@@ -221,8 +307,13 @@ impl AnalysisTreeSchema {
                 ));
             }
         };
+        let x4s = x4s.unwrap_or_default();
+        let scalars = scalars.unwrap_or_default();
+        validate_scalar_names(&p4s, extra_names(&x4s, &scalars))?;
         Ok(Self {
             p4s,
+            x4s,
+            scalars,
             standard_fields: unique_standard_fields(standard_fields),
             reaction,
         })
@@ -237,17 +328,68 @@ impl AnalysisTreeSchema {
     }
 }
 
+fn extra_names(
+    x4s: &BTreeMap<String, AnalysisTreeX4>,
+    scalars: &BTreeMap<String, ScalarSource>,
+) -> Vec<String> {
+    x4s.keys()
+        .flat_map(|name| ["t", "x", "y", "z"].map(|axis| format!("{name}_{axis}")))
+        .chain(scalars.keys().cloned())
+        .collect()
+}
+
+fn validate_scalar_names(p4s: &[(String, AnalysisTreeP4)], names: Vec<String>) -> PyResult<()> {
+    let columns = SchemaColumnNames::default();
+    let momenta: BTreeSet<_> = p4s.iter().map(|(name, _)| name.as_str()).collect();
+    let mut scalars = BTreeSet::new();
+    for name in &names {
+        if name == GENERATED_SOURCE_ENTRY
+            || name == columns.weight_column.as_ref()
+            || reserved(name)
+            || momenta.contains(name.as_str())
+            || !scalars.insert(name.as_str())
+        {
+            return Err(invalid(format!(
+                "reserved or duplicate Analysis Tree output {name:?}"
+            )));
+        }
+    }
+    // laddu infers four-momenta from complete component sets on Parquet readback.
+    let suffixes = &columns.p4_suffixes;
+    for name in &scalars {
+        if let Some((prefix, component)) = suffixes.component(name) {
+            if momenta.contains(prefix) {
+                return Err(invalid(format!(
+                    "scalar {name:?} would overwrite a component of four-momentum {prefix:?}"
+                )));
+            }
+            if component == 0 {
+                let group = suffixes.physical_p4_names(prefix);
+                if group.iter().all(|key| scalars.contains(key.as_str())) {
+                    return Err(invalid(format!(
+                        "scalar columns {group:?} would be read as four-momentum {prefix:?}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reserved(name: &str) -> bool {
+    IDS.iter().any(|(id, _)| *id == name)
+        || name == "kinfit_ndf"
+        || AnalysisTreeStandardField::ALL
+            .iter()
+            .any(|field| field.scalar_names().contains(&name))
+}
+
 fn explicit_p4s(p4s: &Bound<'_, PyDict>) -> PyResult<Vec<(String, AnalysisTreeP4)>> {
     let mut fields = Vec::with_capacity(p4s.len());
     for (name, field) in p4s.iter() {
         let name: String = name.extract()?;
         let field = field.extract::<PyRef<'_, AnalysisTreeP4>>()?;
-        if IDS.iter().any(|(id, _)| *id == name)
-            || name == "kinfit_ndf"
-            || AnalysisTreeStandardField::ALL
-                .iter()
-                .any(|field| field.scalar_names().contains(&name.as_str()))
-        {
+        if reserved(&name) {
             return Err(invalid(format!(
                 "{name:?} is a reserved Analysis Tree output name"
             )));
@@ -269,7 +411,11 @@ fn unique_standard_fields(
     unique
 }
 
-/// Tree names, entry count, branches, and available particle kinematics.
+/// Read-only tree description returned by `gluex.io.inspect_tree(path)`.
+///
+/// Inspect the available branches and particle slots, then pass this object
+/// as `tree=` to `AnalysisTreeSchema(reaction=..., tree=...)`. The reader
+/// checks the reaction against the file again when reusing a schema.
 #[pyclass(module = "gluex.io", frozen)]
 pub(crate) struct AnalysisTreeInspection {
     #[pyo3(get)]
@@ -315,50 +461,35 @@ impl AnalysisTreeInspection {
     }
 }
 
-fn direct(branches: &BTreeSet<String>, branch: &str) -> Option<AnalysisTreeP4> {
-    branches
-        .contains(branch)
-        .then(|| AnalysisTreeP4::new(branch.to_owned(), None))
-}
-
-fn indexed(branches: &BTreeSet<String>, branch: &str, index: &str) -> Option<AnalysisTreeP4> {
-    if !branches.contains(index) {
-        return None;
-    }
-    direct(branches, branch).map(|mut field| {
-        field.index_branch = Some(index.to_owned());
-        field
-    })
-}
-
 fn inspect_particle(branches: &BTreeSet<String>, name: String) -> AnalysisTreeParticle {
-    let fitted = direct(branches, &format!("{name}__P4_KinFit"));
-    let measured = direct(branches, &format!("{name}__P4_Measured"))
-        .or_else(|| {
-            indexed(
-                branches,
-                "ChargedHypo__P4_Measured",
-                &format!("{name}__ChargedIndex"),
-            )
-        })
-        .or_else(|| {
-            indexed(
-                branches,
-                "NeutralHypo__P4_Measured",
-                &format!("{name}__NeutralIndex"),
-            )
-        })
-        .or_else(|| {
-            if name == "ComboBeam" {
-                indexed(branches, BEAM_P4, BEAM_INDEX)
-            } else {
-                None
+    let direct = |suffix: &str| {
+        let branch = format!("{name}__{suffix}");
+        branches.contains(&branch).then_some(branch)
+    };
+    let measured = |suffix: &str| {
+        if let Some(branch) = direct(suffix) {
+            return Some((branch, None));
+        }
+        for (collection, index) in [
+            ("ChargedHypo", "ChargedIndex"),
+            ("NeutralHypo", "NeutralIndex"),
+            ("Beam", "BeamIndex"),
+        ] {
+            let branch = format!("{collection}__{suffix}");
+            let index = format!("{name}__{index}");
+            if branches.contains(&branch) && branches.contains(&index) {
+                return Some((branch, Some(index)));
             }
-        });
+        }
+        None
+    };
     AnalysisTreeParticle {
+        measured: measured("P4_Measured").map(|(b, i)| AnalysisTreeP4::new(b, i)),
+        fitted: direct("P4_KinFit").map(|b| AnalysisTreeP4::new(b, None)),
+        measured_x4: measured("X4_Measured").map(|(b, i)| AnalysisTreeX4::new(b, i)),
+        fitted_x4: direct("X4_KinFit").map(|b| AnalysisTreeX4::new(b, None)),
+        x4: direct("X4").map(|b| AnalysisTreeX4::new(b, None)),
         name,
-        measured,
-        fitted,
     }
 }
 
@@ -502,9 +633,17 @@ pub(crate) fn inspect_tree(
     }
     for branch in &branches {
         if let Some((slot, suffix)) = branch.split_once("__")
+            && !matches!(slot, "ChargedHypo" | "NeutralHypo" | "Beam")
             && matches!(
                 suffix,
-                "P4_KinFit" | "ChargedIndex" | "NeutralIndex" | "BeamIndex"
+                "P4_KinFit"
+                    | "P4_Measured"
+                    | "X4_KinFit"
+                    | "X4_Measured"
+                    | "X4"
+                    | "ChargedIndex"
+                    | "NeutralIndex"
+                    | "BeamIndex"
             )
         {
             names.insert(slot.to_owned());
@@ -533,11 +672,60 @@ pub(crate) fn inspect_tree(
     })
 }
 
+#[derive(Clone, Copy)]
+enum ProjectionKind {
+    Momentum,
+    Position,
+    Scalar,
+}
+
+struct Projection {
+    slot: String,
+    branch: String,
+    index_branch: Option<String>,
+    kind: ProjectionKind,
+}
+
+impl AnalysisTreeSchema {
+    fn projections(&self, p4s: Vec<(String, AnalysisTreeP4)>) -> Vec<Projection> {
+        let mut projections: Vec<_> = p4s
+            .into_iter()
+            .map(|(slot, field)| Projection {
+                slot,
+                branch: field.branch,
+                index_branch: field.index_branch,
+                kind: ProjectionKind::Momentum,
+            })
+            .collect();
+        projections.extend(self.x4s.iter().map(|(slot, field)| Projection {
+            slot: slot.clone(),
+            branch: field.branch.clone(),
+            index_branch: field.index_branch.clone(),
+            kind: ProjectionKind::Position,
+        }));
+        projections.extend(self.scalars.iter().map(|(slot, source)| {
+            let (branch, index_branch) = match source {
+                ScalarSource::Direct(branch) => (branch.clone(), None),
+                ScalarSource::Field(field) => (field.branch.clone(), field.index_branch.clone()),
+            };
+            Projection {
+                slot: slot.clone(),
+                branch,
+                index_branch,
+                kind: ProjectionKind::Scalar,
+            }
+        }));
+        projections
+    }
+}
+
 struct Plan {
     path: PathBuf,
     name: String,
     entries: u64,
-    p4s: Vec<(String, AnalysisTreeP4)>,
+    p4_names: Vec<String>,
+    scalar_names: Vec<String>,
+    projections: Vec<Projection>,
     fields: Vec<AnalysisTreeStandardField>,
     need_beam_count: bool,
     target_z: Option<f64>,
@@ -547,20 +735,8 @@ struct Plan {
 impl Plan {
     fn describe<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let schema = PyDict::new(py);
-        schema.set_item(
-            "p4s",
-            self.p4s
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>(),
-        )?;
-        schema.set_item(
-            "scalars",
-            self.fields
-                .iter()
-                .flat_map(|field| field.scalar_names().iter().copied())
-                .collect::<Vec<_>>(),
-        )?;
+        schema.set_item("p4s", &self.p4_names)?;
+        schema.set_item("scalars", &self.scalar_names)?;
         let columns = PyDict::new(py);
         for (name, dtype) in IDS {
             columns.set_item(name, dtype)?;
@@ -575,12 +751,55 @@ impl Plan {
         Ok(schema)
     }
 
+    // Check the declared array dimensions before reading any combinations. An
+    // event can have just as many combinations as charged or neutral hypotheses.
+    fn validate_counts(&self, py: Python<'_>, root: &RootTree) -> PyResult<()> {
+        let check = |branch: &str, expected: &str, slot: &str| -> PyResult<()> {
+            if let Some(count) = root.count_branch(py, branch)?
+                && count != expected
+            {
+                return Err(invalid(format!(
+                    "{} ({}): {slot:?} uses {branch} counted by {count}, expected {expected}",
+                    self.path.display(),
+                    self.name
+                )));
+            }
+            Ok(())
+        };
+        check(BEAM_INDEX, COMBOS, "beam_index")?;
+        for field in &self.fields {
+            if let Some(branch) = field.branch() {
+                let count = if matches!(branch, BEAM_X4 | BEAM_P4) {
+                    BEAMS
+                } else {
+                    COMBOS
+                };
+                check(branch, count, branch)?;
+            }
+        }
+        for field in &self.projections {
+            let Some(index) = &field.index_branch else {
+                check(&field.branch, COMBOS, &field.slot)?;
+                continue;
+            };
+            check(index, COMBOS, &field.slot)?;
+            let count = match index.rsplit("__").next() {
+                Some("BeamIndex") => BEAMS,
+                Some("ChargedIndex") => "NumChargedHypos",
+                Some("NeutralIndex") => "NumNeutralHypos",
+                _ => continue, // Custom indices have no standard collection name.
+            };
+            check(&field.branch, count, &field.slot)?;
+        }
+        Ok(())
+    }
+
     fn selected_branches(&self) -> Vec<String> {
         let mut branches: BTreeSet<&str> = [RUN, EVENT, COMBOS, BEAM_INDEX].into_iter().collect();
         if self.need_beam_count {
             branches.insert(BEAMS);
         }
-        for (_, field) in &self.p4s {
+        for field in &self.projections {
             branches.insert(&field.branch);
             branches.extend(field.index_branch.as_deref());
         }
@@ -657,33 +876,47 @@ pub(super) fn analysis_tree_dataset(
             )));
         }
     }
-    for (slot, p4) in &p4s {
-        for branch in std::iter::once(p4.branch.as_str()).chain(p4.index_branch.as_deref()) {
-            if !branches.contains(branch) {
-                return Err(invalid(format!(
-                    "{} ({}): slot {slot:?} needs missing branch {branch}",
-                    path.display(),
-                    root.name
-                )));
-            }
-        }
-    }
     let target_z = if read_target {
         root.target_center_z(py)
             .map_err(|error| invalid(format!("{} ({}): {error}", path.display(), root.name)))?
     } else {
         None
     };
+    let p4_names = p4s.iter().map(|(name, _)| name.clone()).collect();
+    let fields = standard_fields(&branches, target_z, &schema.standard_fields);
+    let mut scalar_names = extra_names(&schema.x4s, &schema.scalars);
+    scalar_names.extend(
+        fields
+            .iter()
+            .flat_map(|field| field.scalar_names())
+            .map(|name| name.to_string()),
+    );
+    let projections = schema.projections(p4s);
+    for field in &projections {
+        for branch in std::iter::once(field.branch.as_str()).chain(field.index_branch.as_deref()) {
+            if !branches.contains(branch) {
+                return Err(invalid(format!(
+                    "{} ({}): slot {:?} needs missing branch {branch}",
+                    path.display(),
+                    root.name,
+                    field.slot,
+                )));
+            }
+        }
+    }
     let plan = Arc::new(Plan {
         path,
         name: root.name.clone(),
         entries: root.entries,
-        p4s,
-        fields: standard_fields(&branches, target_z, &schema.standard_fields),
+        p4_names,
+        scalar_names,
+        projections,
+        fields,
         need_beam_count: branches.contains(BEAMS),
         target_z,
         generated_entries,
     });
+    plan.validate_counts(py, &root)?;
     drop(root);
     let options = PyDict::new(py);
     options.set_item("schema", plan.describe(py)?)?;
@@ -789,37 +1022,49 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
             entry: source_entry,
             combo: combo as u32,
             beam,
-            p4s: Vec::with_capacity(plan.p4s.len()),
-            scalars: Vec::new(),
+            p4s: Vec::with_capacity(plan.p4_names.len()),
+            scalars: Vec::with_capacity(plan.scalar_names.len()),
             ndf: 0,
         });
     }
-    for (slot, p4) in &plan.p4s {
+    for field in &plan.projections {
         let result = (|| {
-            let (vectors, indices) = if let Some(index) = &p4.index_branch {
+            let (values, indices) = if let Some(index) = &field.index_branch {
                 (
-                    entry.value(&p4.branch)?,
+                    entry.value(&field.branch)?,
                     Some(entry.array(index, n, "combinations")?),
                 )
             } else {
-                (entry.array(&p4.branch, n, "combinations")?, None)
+                (entry.array(&field.branch, n, "combinations")?, None)
             };
-            let len = vectors.len()?;
+            let len = values.len()?;
             for (combo, row) in rows.iter_mut().enumerate() {
                 let index = match &indices {
                     Some(indices) => shared_index(indices, combo, Some(len))? as usize,
                     None => combo,
                 };
-                row.p4s.push(
-                    vectors
-                        .get_item(index)
-                        .and_then(|object| lorentz_vector(&object))
-                        .map_err(|error| invalid(format!("combination {combo}: {error}")))?,
-                );
+                values
+                    .get_item(index)
+                    .and_then(|object| {
+                        match field.kind {
+                            ProjectionKind::Momentum => row.p4s.push(lorentz_vector(&object)?),
+                            ProjectionKind::Position => {
+                                row.scalars.extend(lorentz_vector(&object)?)
+                            }
+                            ProjectionKind::Scalar => row.scalars.push(object.extract()?),
+                        }
+                        Ok(())
+                    })
+                    .map_err(|error| invalid(format!("combination {combo}: {error}")))?;
             }
             Ok::<_, PyErr>(())
         })();
-        result.map_err(|error| invalid(format!("slot {slot:?}, branch {}: {error}", p4.branch)))?;
+        result.map_err(|error| {
+            invalid(format!(
+                "slot {:?}, branch {}: {error}",
+                field.slot, field.branch
+            ))
+        })?;
     }
     let mut beam_x4 = None;
     for field in &plan.fields {
@@ -930,21 +1175,16 @@ impl AnalysisBatches {
 
 fn batch<'py>(py: Python<'py>, plan: &Plan, rows: &[Row]) -> PyResult<Bound<'py, PyDict>> {
     let p4s = PyDict::new(py);
-    for (index, (name, _)) in plan.p4s.iter().enumerate() {
+    for (index, name) in plan.p4_names.iter().enumerate() {
         let values = rows.iter().flat_map(|row| row.p4s[index]).collect();
         let array = Array2::from_shape_vec((rows.len(), 4), values)
             .map_err(|error| invalid(error.to_string()))?;
         p4s.set_item(name, array.into_pyarray(py))?;
     }
     let scalars = PyDict::new(py);
-    for (index, name) in plan
-        .fields
-        .iter()
-        .flat_map(|field| field.scalar_names())
-        .enumerate()
-    {
+    for (index, name) in plan.scalar_names.iter().enumerate() {
         scalars.set_item(
-            *name,
+            name,
             rows.iter()
                 .map(|row| row.scalars[index])
                 .collect::<Vec<_>>()

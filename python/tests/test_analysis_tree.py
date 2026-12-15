@@ -2,10 +2,12 @@
 
 from pathlib import Path
 
+import awkward as ak
 import gluex
 import laddu
 import numpy as np
 import pytest
+import uproot
 
 FIXTURES = Path(__file__).resolve().parents[2] / 'tests' / 'fixtures' / 'analysis_tree'
 
@@ -105,3 +107,214 @@ def test_analysis_schema_constructor_requires_one_input() -> None:
         gluex.io.AnalysisTreeSchema(reaction=reaction)
     with pytest.raises(TypeError, match='require reaction'):
         gluex.io.AnalysisTreeSchema({}, tree=tree)
+
+
+def test_reaction_schema_projects_positions_and_combo_scalars() -> None:
+    """Combine indexed positions and scalar leaves with a reaction projection."""
+    path = FIXTURES / 'analysis.root'
+    tree = gluex.io.inspect_tree(path)
+    assert isinstance(tree, gluex.io.AnalysisTreeInspection)
+    assert tree.beam.has_measured_x4
+    assert tree.beam.measured_x4.branch == 'Beam__X4_Measured'
+    assert not tree.beam.has_x4
+    assert not tree.beam.has_fitted_x4
+    with pytest.raises(ValueError, match='ComboBeam__X4'):
+        _ = tree.beam.x4
+    with pytest.raises(ValueError, match=r'fitted position.*ComboBeam'):
+        _ = tree.beam.fitted_x4
+    schema = gluex.io.AnalysisTreeSchema(
+        reaction=gluex.channels.Reaction('1_14__14_m0'),
+        tree=tree,
+        x4s={'hit': tree.beam.measured_x4},
+        scalars={'quality': 'ChiSq_KinFit'},
+    )
+    assert schema.x4s['hit'].index_branch == 'ComboBeam__BeamIndex'
+    assert schema.scalars == {'quality': 'ChiSq_KinFit'}
+    data = gluex.io.read_analysis_tree(path, schema=schema)
+    assert set(data.p4_names()) == {'beam', 'proton'}
+    batch = next(iter(data.batches()))
+    for axis, expected in {'t': [11, 22, 11], 'x': [0.1, 0.3, 0.1], 'y': [0.2, 0.4, 0.2], 'z': [64, 65, 64]}.items():
+        np.testing.assert_allclose(batch.scalars[f'hit_{axis}'], expected)
+    np.testing.assert_array_equal(batch.scalars['quality'], [1.25, 1.25, 5.5])
+    np.testing.assert_array_equal(batch.scalars['quality'], batch.scalars['kinfit_chi2'])
+    np.testing.assert_array_equal(batch.columns['combo_index'], [0, 0, 1])
+
+
+def test_direct_position_and_scalar_only_projection() -> None:
+    """Use a direct combination TLorentzVector as a coordinate fixture."""
+    schema = gluex.io.AnalysisTreeSchema(
+        p4s={},
+        standard_fields=[],
+        x4s={'v': gluex.io.AnalysisTreeX4('ComboBeam__P4_KinFit')},
+        scalars={'quality': 'ChiSq_KinFit'},
+    )
+    data = gluex.io.read_analysis_tree(FIXTURES / 'analysis.root', schema=schema)
+    assert not data.p4_names()
+    assert set(data.scalar_names()) == {'v_t', 'v_x', 'v_y', 'v_z', 'quality'}
+    np.testing.assert_array_equal(data.column('v_t'), [5, 5, 6])
+    np.testing.assert_array_equal(data.column('v_z'), [2, 2, 3])
+
+
+def test_projection_errors_identify_the_requested_field() -> None:
+    for name in ['v_t', 'beam', 'run_number', 'kinfit_ndf', 'kinfit_chi2', 'generated_source_entry']:
+        with pytest.raises(ValueError, match=name):
+            gluex.io.AnalysisTreeSchema(
+                p4s={'beam': gluex.io.AnalysisTreeP4('ComboBeam__P4_KinFit')},
+                x4s={'v': gluex.io.AnalysisTreeX4('Beam__X4_Measured')},
+                scalars={name: 'ChiSq_KinFit'},
+            )
+    schema = gluex.io.AnalysisTreeSchema(p4s={}, scalars={'sigma': 'Missing__PathLengthSigma'})
+    with pytest.raises(ValueError, match=r'sigma.*Missing__PathLengthSigma'):
+        gluex.io.read_analysis_tree(FIXTURES / 'analysis.root', schema=schema)
+    bad = gluex.io.AnalysisTreeSchema(
+        p4s={},
+        standard_fields=[],
+        x4s={'v': gluex.io.AnalysisTreeX4('Beam__X4_Measured', index_branch='ComboBeam__BeamIndex')},
+    )
+    data = gluex.io.read_analysis_tree(FIXTURES / 'bad.root', schema=bad, tree='Test_Tree')
+    with pytest.raises(laddu.LadduError, match=r'entry 2.*ComboBeam__BeamIndex.*combination 1'):
+        list(data.batches())
+
+
+def test_inspection_discovers_position_slots(tmp_path: Path) -> None:
+    """Inspect branch names without requiring particle or reaction metadata."""
+    path = tmp_path / 'positions.root'
+    names = [
+        'ComboBeam__X4_KinFit',
+        'DecayingKShort1__X4',
+        'ChargedHypo__X4_Measured',
+        'NeutralHypo__X4_Measured',
+        'Proton__ChargedIndex',
+        'Photon__NeutralIndex',
+        'PiPlus__X4_Measured',
+    ]
+    with uproot.recreate(path) as root:
+        root.mktree('Positions', dict.fromkeys(names, 'float64'))
+    tree = gluex.io.inspect_tree(path)
+    assert tree.beam.has_fitted_x4
+    assert tree.beam.fitted_x4.branch == 'ComboBeam__X4_KinFit'
+    assert tree.beam.fitted_x4.index_branch is None
+    kaon = tree.particles['DecayingKShort1']
+    assert kaon.has_x4
+    assert kaon.x4.branch == 'DecayingKShort1__X4'
+    assert kaon.x4.index_branch is None
+    with pytest.raises(ValueError, match=r'measured position.*DecayingKShort1'):
+        _ = kaon.measured_x4
+    assert tree.particles['PiPlus'].measured_x4.index_branch is None
+    for name, kind in [('Proton', 'Charged'), ('Photon', 'Neutral')]:
+        position = tree.particles[name].measured_x4
+        assert position.branch == f'{kind}Hypo__X4_Measured'
+        assert position.index_branch == f'{name}__{kind}Index'
+        assert f'{kind}Hypo' not in tree.particles
+
+
+@pytest.fixture
+def counted_tree(tmp_path: Path) -> Path:
+    """Two combos and two hypotheses, with a different ordering for each."""
+    path = tmp_path / 'counted.root'
+    with uproot.recreate(path) as root:
+        root.mktree(
+            'Analysis',
+            {
+                'RunNumber': np.array([31057], dtype=np.uint32),
+                'EventNumber': np.array([7], dtype=np.uint64),
+                'Combos': ak.zip(
+                    {
+                        'ComboBeam__BeamIndex': [[0, 0]],
+                        'Proton__ChargedIndex': [[1, 0]],
+                        'Photon__NeutralIndex': [[0, 1]],
+                        'Invalid__ChargedIndex': [[0, 2]],
+                        'Quality': [[2.5, 3.5]],
+                    }
+                ),
+                'ChargedHypos': ak.zip(
+                    {
+                        'ChargedHypo__dEdx_CDC': [[10.0, 20.0]],
+                        'Bad__ChargedIndex': [[0, 1]],
+                    }
+                ),
+                'NeutralHypos': ak.zip({'NeutralHypo__Energy_BCAL': [[3.0, 4.0]]}),
+                'Beam': ak.zip({'Beam__PID': [[22]]}),
+            },
+            counter_name=lambda group: 'Num' + group,
+            field_name=lambda _group, name: name,
+        )
+    return path
+
+
+def test_indexed_scalars_round_trip(counted_tree: Path, tmp_path: Path) -> None:
+    scalar = gluex.io.AnalysisTreeScalar
+    schema = gluex.io.AnalysisTreeSchema(
+        p4s={},
+        scalars={
+            'quality': 'Quality',
+            'other_px': scalar('Quality'),
+            'dedx': scalar('ChargedHypo__dEdx_CDC', index_branch='Proton__ChargedIndex'),
+            'energy': scalar('NeutralHypo__Energy_BCAL', index_branch='Photon__NeutralIndex'),
+            'pid': scalar('Beam__PID', index_branch='ComboBeam__BeamIndex'),
+        },
+    )
+    assert schema.scalars['quality'] == 'Quality'
+    dedx = schema.scalars['dedx']
+    assert isinstance(dedx, gluex.io.AnalysisTreeScalar)
+    assert dedx.branch == 'ChargedHypo__dEdx_CDC'
+    assert dedx.index_branch == 'Proton__ChargedIndex'
+    data = gluex.io.read_analysis_tree(counted_tree, schema=schema)
+    out = tmp_path / 'flat.parquet'
+    data.write_to(laddu.ParquetSink(out), chunk_size=1)
+    flat = laddu.read_parquet(out)
+    assert not flat.p4_names()
+    np.testing.assert_array_equal(flat.column('combo_index'), [0, 1])
+    np.testing.assert_array_equal(flat.column('quality'), [2.5, 3.5])
+    np.testing.assert_array_equal(flat.column('other_px'), [2.5, 3.5])
+    np.testing.assert_array_equal(flat.column('dedx'), [20, 10])
+    np.testing.assert_array_equal(flat.column('energy'), [3, 4])
+    np.testing.assert_array_equal(flat.column('pid'), [22, 22])
+    np.testing.assert_array_equal(flat.weights(), [1, 1])
+
+
+@pytest.mark.parametrize(
+    ('branch', 'index', 'counts'),
+    [
+        ('ChargedHypo__dEdx_CDC', None, 'NumChargedHypos.*NumCombos'),
+        ('ChargedHypo__dEdx_CDC', 'Bad__ChargedIndex', 'Bad__ChargedIndex.*NumChargedHypos.*NumCombos'),
+        ('ChargedHypo__dEdx_CDC', 'Photon__NeutralIndex', 'NumChargedHypos.*NumNeutralHypos'),
+        ('Quality', 'Proton__ChargedIndex', 'NumCombos.*NumChargedHypos'),
+    ],
+)
+def test_count_metadata_rejects_equal_length_mismatches(
+    counted_tree: Path,
+    branch: str,
+    index: str | None,
+    counts: str,
+) -> None:
+    source = branch if index is None else gluex.io.AnalysisTreeScalar(branch, index_branch=index)
+    schema = gluex.io.AnalysisTreeSchema(p4s={}, scalars={'value': source})
+    with pytest.raises(ValueError, match=rf'counted.root.*value.*{counts}'):
+        gluex.io.read_analysis_tree(counted_tree, schema=schema)
+
+
+def test_scalar_index_bounds_are_checked(counted_tree: Path) -> None:
+    schema = gluex.io.AnalysisTreeSchema(
+        p4s={},
+        scalars={'dedx': gluex.io.AnalysisTreeScalar('ChargedHypo__dEdx_CDC', index_branch='Invalid__ChargedIndex')},
+    )
+    data = gluex.io.read_analysis_tree(counted_tree, schema=schema)
+    with pytest.raises(laddu.LadduError, match=r'entry 0.*dedx.*combination 1.*shared index 2'):
+        list(data.batches())
+
+
+@pytest.mark.parametrize('name', ['weight', 'beam_e', 'beam_px', 'beam_py', 'beam_pz'])
+def test_scalar_cannot_replace_laddu_columns(name: str) -> None:
+    tree = gluex.io.inspect_tree(FIXTURES / 'analysis.root')
+    with pytest.raises(ValueError, match=name):
+        gluex.io.AnalysisTreeSchema(
+            reaction=gluex.channels.Reaction('1_14__14_m0'), tree=tree, scalars={name: 'ChiSq_KinFit'}
+        )
+
+
+def test_scalar_group_cannot_be_reinterpreted_as_momentum() -> None:
+    with pytest.raises(ValueError, match=r'extra_e.*extra_pz.*four-momentum'):
+        gluex.io.AnalysisTreeSchema(
+            p4s={}, scalars={f'extra_{axis}': 'ChiSq_KinFit' for axis in ('e', 'px', 'py', 'pz')}
+        )

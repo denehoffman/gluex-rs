@@ -111,6 +111,20 @@ impl RootTree {
         Ok(names.into_iter().collect())
     }
 
+    /// ROOT variable-length leaves carry a count branch. Object arrays such as
+    /// TClonesArray may have no associated counter.
+    pub(super) fn count_branch(&self, py: Python<'_>, branch: &str) -> PyResult<Option<String>> {
+        let count = self
+            .tree
+            .bind(py)
+            .get_item(branch)?
+            .getattr("count_branch")?;
+        if count.is_none() {
+            return Ok(None);
+        }
+        count.getattr("name")?.extract().map(Some)
+    }
+
     pub(super) fn target_center_z(&self, py: Python<'_>) -> PyResult<Option<f64>> {
         let text: Option<String> = analysis_root(py)?
             .call_method1("target_center_z", (self.tree.bind(py),))?

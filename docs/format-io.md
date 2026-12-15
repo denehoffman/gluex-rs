@@ -230,6 +230,75 @@ If a file contains multiple TTrees, pass `tree=` to select one. The reader loads
 
 The schema includes available standard fields by default, including fit χ² and NDF, measured RF and beam timing, measured beam position and energy, and target-center Z. The `BeamEnergy` field gives `beam_energy_measured` even if the schema uses a fitted beam four-vector. Inspect `tree.available_standard_fields` to see what the file supplies. Pass an explicit list of `AnalysisTreeStandardField` values to `standard_fields=` to select a subset. [Accidental subtraction](selection.md)
 
+### Positions and scalar measurements
+
+The read-only `AnalysisTreeInspection` returned by `inspect_tree` lists the
+available `branches` and `particles`. Pass it as `tree=` to a reaction schema
+to check the topology. For files with multiple trees, use
+`inspect_tree(path, tree=name)` and pass `tree=tree.name` to the reader.
+
+Use `x4s` for space-time positions and `scalars` for individual measurements.
+Both work with a reaction or with explicit `p4s`. This example writes one
+row per combination, including the measured proton vertex and its CDC energy loss.
+
+```python
+import gluex
+import laddu
+
+path = "analysis.root"
+tree = gluex.io.inspect_tree(path)
+schema = gluex.io.AnalysisTreeSchema(
+    reaction=gluex.channels.Reaction("1_14__16_16_14"),
+    tree=tree,
+    x4s={
+        "primary": tree.beam.fitted_x4,
+        "decay": tree.particles["DecayingKShort1"].x4,
+        "proton_vertex": tree.particles["Proton"].measured_x4,
+    },
+    scalars={
+        "sigma": "DecayingKShort1__PathLengthSigma",
+        "proton_dedx": gluex.io.AnalysisTreeScalar(
+            "ChargedHypo__dEdx_CDC", index_branch="Proton__ChargedIndex"
+        ),
+    },
+)
+data = gluex.io.read_analysis_tree(path, schema=schema)
+data.write_to(laddu.ParquetSink("flat.parquet"))
+```
+
+The particle properties select the corresponding tree branches.
+
+| Property | Source | Availability check |
+| --- | --- | --- |
+| `fitted_x4` | The fitted `__X4_KinFit` for this combination | `has_fitted_x4` |
+| `measured_x4` | The particle's `__X4_Measured`, using its beam, charged or neutral index when shared | `has_measured_x4` |
+| `x4` | The particle's `__X4`, such as a decay vertex | `has_x4` |
+
+Requesting an unavailable position raises an error. For other branch names,
+use `gluex.io.AnalysisTreeX4(branch, index_branch=...)` directly. Each position
+becomes four scalar columns in the tree's original units. For example,
+`decay` gives `decay_t`, `decay_x`, `decay_y` and `decay_z`. Only momenta
+appear in `data.p4_names()`.
+
+A branch name in `scalars` reads the value at the combination index.
+`AnalysisTreeScalar` can use a different index for a shared measurement.
+If two combinations both have `Proton__ChargedIndex = 4`, both rows get
+`ChargedHypo__dEdx_CDC[4]`, even when their `sigma` values differ.
+
+When ROOT declares a count branch, the reader checks it before streaming.
+Direct fields and index branches must use `NumCombos`. For a standard
+`__BeamIndex`, `__ChargedIndex` or `__NeutralIndex`, the shared values must
+use `NumBeam`, `NumChargedHypos` or `NumNeutralHypos`, respectively.
+The reader checks array lengths and index bounds while reading, including
+for object arrays without a declared count branch.
+
+Choose scalar names that survive a laddu Parquet round trip. The schema
+reserves `weight`, existing fields, and the component names of projected
+momenta, such as `beam_px`. It also rejects a complete group like
+`other_e`, `other_px`, `other_py`, `other_pz` because laddu would read it as a
+four-momentum. An individual `other_px` is fine when there is no `other`
+momentum.
+
 ## GlueX Thrown Trees
 
 With `gluex-rs[root-io]` installed, use the same ReactionFilter reaction to select generated four-vectors.
