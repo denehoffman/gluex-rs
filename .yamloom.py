@@ -43,6 +43,12 @@ build_jobs = MaturinBuildSuite(
     args=('--release', '--out', 'dist', '--generate-stubs'),
     manifest_path='Cargo.toml',
     platforms=wheel_platforms,
+    # GCC 4.8.5 in manylinux2014-cross:aarch64 omits the Armv8 macro required by ring.
+    maturin_options=lambda platform: (
+        {'env': {'CFLAGS_aarch64_unknown_linux_gnu': '-D__ARM_ARCH=8'}}
+        if platform.compatibility == '2014'
+        else {}
+    ),
 ).jobs()
 
 release_workflow = Workflow(

@@ -129,6 +129,8 @@ jobs:
           target: ${{ matrix.platform.target }}
           sccache: ${{ !(startsWith(github.ref, 'refs/tags/')) }}
           args: --release --out dist --generate-stubs --manifest-path Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
+        env:
+          CFLAGS_aarch64_unknown_linux_gnu: "-D__ARM_ARCH=8"
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
