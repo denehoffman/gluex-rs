@@ -1,5 +1,7 @@
 """Integration checks for experiment file readers and writers."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import awkward as ak
@@ -11,6 +13,7 @@ import uproot
 
 # ROOT 6.30 fixture with NumFinalState-indexed Float_t leaves, verified with AmpTools ROOTDataReader.
 AMPTOOLS_NATIVE = Path(__file__).resolve().parents[2] / "tests/fixtures/amptools_native_float_arrays.root"
+ROOT_640 = AMPTOOLS_NATIVE.parent / "root640/events.root"
 
 
 def sample_dataset():
@@ -317,8 +320,53 @@ def test_fsroot_infers_output_order_and_rejects_ambiguous_columns(tmp_path):
     assert gluex.io.read_fsroot(path).p4_names() == ["beam", "target", "final_1"]
 
 
-def test_amptools_native_float_arrays():
-    data = gluex.io.read_amptools(AMPTOOLS_NATIVE)
+def test_fsroot_native_640_mixed_precision_and_signed_weights(tmp_path):
+    data = gluex.io.read_fsroot(ROOT_640, cache="streaming")
+    assert data.p4_names() == ["beam", "target", "final_1", "final_2"]
+    assert len(data) == 2
+    with data.batches(chunk_size=1) as batches:
+        first, second = batches
+        np.testing.assert_array_equal(first.p4s["beam"], [[9.0, 0.0, 0.0, 9.0]])
+        np.testing.assert_array_equal(first.p4s["final_1"], [[1.0 + 2**-37, 0.0, 0.0, 0.0]])
+        np.testing.assert_array_equal(second.p4s["final_2"], [[3.0, 0.0, 0.0, 0.0]])
+    fmt = gluex.io.fsroot_format(final_state_names=["a", "b"])
+    output = tmp_path / "copy.root"
+    assert laddu.io.convert(ROOT_640, output, reader=fmt, writer=fmt, chunk_size=1).events == 2
+    np.testing.assert_array_equal(fmt.read(output).weights(), [1.25, -0.5])
+
+
+def test_fsroot_checks_only_selected_branch_lengths():
+    np.testing.assert_array_equal(gluex.io.read_fsroot(ROOT_640).weights(), [1.25, -0.5])
+    with pytest.raises(laddu.LadduError, match=r'events.root.*nt.*shortWeight.*expected 2 entries.*found 1'):
+        gluex.io.read_fsroot(ROOT_640, weight_branch="shortWeight")
+
+
+def test_root_readers_without_optional_dependencies(tmp_path):
+    # The extension caches its optional imports, so exercise a fresh Python interpreter.
+    code = """
+import sys
+sys.modules["uproot"] = None
+sys.modules["awkward"] = None
+import gluex
+
+amp = gluex.io.read_amptools(sys.argv[1], cache="streaming")
+assert amp.p4_names() == ["beam", "target", "final_1", "final_2", "final_3"]
+assert amp.weights().tolist() == [1.25, 0.5]
+fs = gluex.io.fsroot_format(prefix="K", weight_branch="sWeight")
+assert fs.write(amp, sys.argv[2], chunk_size=1).events == 2
+restored = fs.read(sys.argv[2], cache="streaming")
+assert restored.p4_names() == amp.p4_names()
+assert restored.weights().tolist() == [1.25, 0.5]
+"""
+    subprocess.run(  # noqa: S603 - fixed test code in an isolated interpreter
+        [sys.executable, "-c", code, AMPTOOLS_NATIVE, tmp_path / "events.root"],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("path", [AMPTOOLS_NATIVE, ROOT_640])
+def test_amptools_native_float_arrays(path):
+    data = gluex.io.read_amptools(path)
     assert isinstance(data, laddu.Dataset)
     assert data.p4_names() == ["beam", "target", "final_1", "final_2", "final_3"]
     np.testing.assert_allclose(data.weights(), [1.25, 0.5])
@@ -327,7 +375,7 @@ def test_amptools_native_float_arrays():
         np.testing.assert_allclose(batch.p4s["beam"][0], [9.0, 0.3, 0.4, 9.0], rtol=1e-6)
         np.testing.assert_allclose(batch.p4s["final_3"][:, 0], [3.0, 4.0])
 
-    polarized = gluex.io.read_amptools(AMPTOOLS_NATIVE, pol_in_beam=True)
+    polarized = gluex.io.amptools_format(pol_in_beam=True).read(path, cache="streaming")
     with polarized.batches(chunk_size=2) as batches:
         batch = next(iter(batches))
         np.testing.assert_allclose(batch.p4s["beam"][0], [9.0, 0.0, 0.0, 9.0])
@@ -369,6 +417,13 @@ def test_amptools_inference_is_per_file_and_checks_later_batches(tmp_path):
         assert len(next(batches)) == 1
         with pytest.raises(laddu.LadduError, match=r'NumFinalState.*entry 1.*expected 2.*found 3'):
             next(batches)
+
+
+def test_amptools_inference_rejects_zero_before_building_the_schema(tmp_path):
+    path = tmp_path / "empty_state.root"
+    _amp_tree(path, counts=(0, 2))
+    with pytest.raises(laddu.LadduError, match=r'NumFinalState.*entry 0.*positive count.*found 0'):
+        gluex.io.read_amptools(path, cache="streaming")
 
 
 @pytest.mark.parametrize("standard", [False, True])

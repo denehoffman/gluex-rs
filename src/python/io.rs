@@ -1,5 +1,7 @@
 #[pyo3::pymodule(submodule)]
 pub(crate) mod io {
+    use super::super::flat_root;
+
     #[pymodule_export]
     use super::super::analysis_tree::{
         AnalysisTreeCuts, AnalysisTreeInspection, AnalysisTreeKinematics, AnalysisTreeP4,
@@ -209,6 +211,25 @@ pub(crate) mod io {
     }
 
     impl SourceConfig {
+        fn uproot_reader<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+            match self {
+                Self::AmpTools {
+                    names,
+                    tree,
+                    pol_in_beam,
+                    weight_branch,
+                } => flat_root::amptools_reader(
+                    py,
+                    names.as_deref(),
+                    tree,
+                    *pol_in_beam,
+                    weight_branch.as_deref(),
+                ),
+                Self::FsRoot(layout) => flat_root::fsroot_reader(py, layout),
+                Self::Pawian { .. } => Ok(None),
+            }
+        }
+
         fn open(&self, path: PathBuf) -> Source {
             match self {
                 Self::AmpTools {
@@ -281,7 +302,7 @@ pub(crate) mod io {
                     tree,
                     pol_in_beam,
                 } => {
-                    return super::super::amptools_root::write(
+                    return flat_root::write_amptools(
                         &path,
                         batches,
                         schema,
@@ -397,23 +418,6 @@ pub(crate) mod io {
             let _ = options;
             let path: PathBuf = source.extract()?;
             let source = self.source.as_ref().expect("reader callback has a source");
-            if let SourceConfig::AmpTools {
-                names,
-                tree,
-                pol_in_beam,
-                weight_branch,
-            } = source
-                && let Some(batches) = super::super::amptools_root::read(
-                    &path,
-                    plan,
-                    names.as_deref(),
-                    tree,
-                    *pol_in_beam,
-                    weight_branch.as_deref(),
-                )?
-            {
-                return Ok(batches);
-            }
             let mut read_plan = ReadPlan::serial();
             read_plan.chunk_size = plan.getattr("chunk_size")?.extract()?;
             let source = source.open(path);
@@ -542,9 +546,13 @@ pub(crate) mod io {
         let kwargs = PyDict::new(py);
         kwargs.set_item("name", name)?;
         kwargs.set_item("extension", extension)?;
-        if adapter.borrow().source.is_some() {
-            kwargs.set_item("describe", adapter.getattr("describe")?)?;
-            kwargs.set_item("read_batches", adapter.getattr("read_batches")?)?;
+        if let Some(source) = &adapter.borrow().source {
+            // Inspect and stream with the same backend, including for reusable formats.
+            let reader = source
+                .uproot_reader(py)?
+                .unwrap_or_else(|| adapter.clone().into_any());
+            kwargs.set_item("describe", reader.getattr("describe")?)?;
+            kwargs.set_item("read_batches", reader.getattr("read_batches")?)?;
         }
         if adapter.borrow().sink.is_some() {
             kwargs.set_item("write_batches", adapter.getattr("write_batches")?)?;
@@ -687,6 +695,7 @@ pub(crate) mod io {
 
     /// AmpTools reader and writer specification for laddu datasets.
     ///
+    /// Install `gluex-rs[root-io]` to read ROOT 6.40 files with uproot.
     /// Infer the final state per file or supply ordered final_state_names.
     /// input_weight_branch selects a required Float_t branch on read only.
     /// Writing always uses Weight and requires the optional `root-io` extra.
@@ -716,6 +725,7 @@ pub(crate) mod io {
 
     /// FSRoot reader and writer specification for laddu datasets.
     ///
+    /// Install `gluex-rs[root-io]` to read ROOT 6.40 files with uproot.
     /// Infer P1, P2, ... for each input or give final_state_names in slot order.
     /// If supplied, weight_branch must exist on input and names the output branch.
     /// The default reads weight if present and always writes weight.
@@ -847,6 +857,7 @@ pub(crate) mod io {
     /// final_state_names for custom labels or an empty tree. An explicit
     /// weight_branch must exist and be Float_t. By default read Weight if
     /// present and use unit weights otherwise.
+    /// Install `gluex-rs[root-io]` to read ROOT 6.40 files with uproot.
     #[pyfunction]
     #[pyo3(signature = (path, *, final_state_names=None, tree="kin", pol_in_beam=false, weight_branch=None, cache="fastest", execution=None))]
     fn read_amptools(
@@ -883,6 +894,7 @@ pub(crate) mod io {
     /// or name them in order with final_state_names. Accept Float_t or Double_t
     /// per branch. Use weight if present, otherwise unit weights. An explicitly
     /// requested weight_branch must exist.
+    /// Install `gluex-rs[root-io]` to read ROOT 6.40 files with uproot.
     #[pyfunction]
     #[pyo3(signature = (path, *, final_state_names=None, tree="nt", prefix="", weight_branch=None, cache="fastest", execution=None))]
     fn read_fsroot(
