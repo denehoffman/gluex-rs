@@ -1,5 +1,4 @@
 mod amptools;
-mod amptools_root;
 mod analysis_tree;
 mod calibrations;
 mod ccdb;
@@ -9,6 +8,7 @@ mod dataframe;
 mod datasets;
 mod exceptions;
 mod execution;
+mod flat_root;
 mod generation;
 mod io;
 mod laddu_types;

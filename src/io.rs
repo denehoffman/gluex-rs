@@ -688,14 +688,18 @@ impl FsRootLayout {
         Ok(name)
     }
 
-    fn input_count(&self, input: RootRead<'_>, weight: &str) -> LadduDataResult<usize> {
+    // Both ROOT readers must interpret numbered slots, prefixes and duplicates identically.
+    pub(crate) fn input_names<'a>(
+        &self,
+        branches: impl Iterator<Item = &'a str>,
+    ) -> Result<Vec<String>, String> {
+        let weight = self.weight_name()?;
         let mut used = HashSet::new();
         let mut slots = BTreeSet::new();
-        for branch in input.tree.branches() {
-            let name = branch.name();
+        for name in branches {
             let slot = fsroot_slot(name, &self.prefix);
             if (slot.is_some() || name == weight) && !used.insert(name) {
-                return Err(input.branch_error(name, "duplicate branch name"));
+                return Err(format!("branch {name:?}: duplicate branch name"));
             }
             let Some(slot) = slot else { continue };
             if slot == "B" {
@@ -706,34 +710,36 @@ impl FsRootLayout {
                 .ok()
                 .filter(|_| !slot.starts_with('0'))
                 .ok_or_else(|| {
-                    input.branch_error(name, "expected a final-state index starting at 1")
+                    format!("branch {name:?}: expected a final-state index starting at 1")
                 })?;
             slots.insert(index);
         }
-        let error = |message| root_error(input.path, input.tree_name, message);
         if slots.is_empty() {
-            return Err(error(format!(
+            return Err(format!(
                 "no numbered FSRoot final-state branches with prefix {:?}",
                 self.prefix
-            )));
+            ));
         }
         for (expected, &found) in (1..).zip(&slots) {
             if found != expected {
-                return Err(error(format!(
+                return Err(format!(
                     "missing FSRoot particle P{expected} before P{found}"
-                )));
+                ));
             }
         }
         if let Some(names) = &self.final_state_names
             && names.len() != slots.len()
         {
-            return Err(error(format!(
+            return Err(format!(
                 "final_state_names has {} names, found {} FSRoot particles",
                 names.len(),
                 slots.len()
-            )));
+            ));
         }
-        Ok(slots.len())
+        Ok(self
+            .final_state_names
+            .clone()
+            .unwrap_or_else(|| FinalStateSpec::Count(slots.len()).names()))
     }
 }
 
@@ -832,7 +838,10 @@ impl FsRootSource {
             entries: root_entry_count(&self.path, &self.layout.tree, tree)?,
         };
         let weight = self.layout.weight_name().map_err(source_error)?;
-        let count = self.layout.input_count(input, weight)?;
+        let names = self
+            .layout
+            .input_names(tree.branches().map(Branch::name))
+            .map_err(|message| root_error(&self.path, &self.layout.tree, message))?;
         let weights = (self.layout.weight_branch.is_some() || tree.branch(weight).is_some())
             .then(|| input.fsroot_scalar(weight))
             .transpose()?;
@@ -842,14 +851,9 @@ impl FsRootSource {
             }))
         };
         let beam = components("B")?;
-        let momenta = (1..=count)
+        let momenta = (1..=names.len())
             .map(|index| components(&index.to_string()))
             .collect::<LadduDataResult<Vec<_>>>()?;
-        let names = self
-            .layout
-            .final_state_names
-            .clone()
-            .unwrap_or_else(|| FinalStateSpec::Count(count).names());
         let schema = Arc::new(Schema::new(
             names_for(&names),
             Vec::<String>::new(),

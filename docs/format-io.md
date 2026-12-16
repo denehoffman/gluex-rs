@@ -28,6 +28,28 @@ data.write_to(gluex.io.pawian_sink("copy.dat", weights=True))
 
 FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. AmpTools momentum and weight branches must be `Float_t`. Both readers infer particle counts from the file.
 
+### Reading FSRoot and AmpTools files written by ROOT 6.40
+
+Install the optional Python dependencies once to read files with
+`TStreamerInfo` version 10.
+
+```sh
+uv add "gluex-rs[root-io]"
+```
+
+Keep using `read_fsroot()`, `read_amptools()`, or their reusable formats.
+When uproot and Awkward are available, gluex-rs uses uproot to inspect
+each file and stream its events. This also applies to `laddu.io.convert()`.
+Neither CERN ROOT nor PyROOT is required. An invalid tree raises an error
+without retrying the read with another backend.
+
+The Rust readers and Python installations without the extra use oxyroot
+0.1.25, which supports `TStreamerInfo` through version 9. If a Python read
+fails with `VersionTooHigh` for `TStreamerInfo`, install the extra above
+and restart your Python session.
+
+### Batches and output files
+
 FSRoot and AmpTools readers assemble batches of up to 4,096 events and honor smaller `chunk_size=` values passed to `data.batches()`. Use `cache="streaming"` to consume batches directly. Each branch used by the reader must agree with the tree's entry count. AmpTools also checks each final-state array against `NumFinalState` for the same entry. An absent default weight branch gives every event unit weight. Errors identify the file, tree, branch, and affected zero-based entry when known.
 
 The AmpTools, FSRoot, PAWIAN, and HDDM sinks write to temporary files beside their destinations and publish each file atomically after finalization. On failure or cancellation, the sink discards the temporary file and leaves the destination as it was.
@@ -136,11 +158,6 @@ in FSRoot to compute squared invariant masses from the stored four-vectors.
 The FSRoot writer processes one batch at a time. Set `chunk_size=` on
 `write_fsroot()` or `fsroot_sink()` to control the batch size.
 
-Files written by ROOT 6.40 can contain `TStreamerInfo` version 10, which
-oxyroot 0.1.25 cannot read. If you encounter this metadata error, rewriting
-the scalar tree with uproot's `mktree()` preserves the branch precision
-and produces a compatible tree.
-
 ## AmpTools events
 
 `read_amptools()` takes the particle count from the first event's
@@ -186,9 +203,6 @@ For a single-reaction AmpTools config, use
 The format follows the particle count and order in the `reaction` directive
 and assigns the column names used by the translated model.
 [AmpTools config guide](amptools.md)
-
-Python reads batches with uproot and Awkward when the extra is installed.
-The Rust reader and Python installations without the extra use oxyroot.
 
 By default, the reader and writer treat all beam components as physical momentum. With `pol_in_beam=True`, the writer uses the dataset's `polarization_fraction` and `polarization_angle` columns to store `P cos(φ)` and `P sin(φ)` in `Px_Beam` and `Py_Beam` for the AmpTools `Zlm` convention. Reading with that option decodes the polarization and reconstructs a photon beam along positive Z using the stored energy.
 
