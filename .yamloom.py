@@ -20,7 +20,11 @@ from yamloom.actions.toolchains.rust import SetupRust
 from yamloom.expressions import context
 from yamloom.workflows import DEFAULT_MATURIN_PLATFORMS, MaturinBuildSuite
 
-build_condition = context.github.ref.startswith('refs/tags/') | (context.github.event_name == 'workflow_dispatch')
+release_tag_prefix = 'gluex-rs-v'
+publish_condition = (context.github.event_name == 'push') & context.github.ref.startswith(
+    f'refs/tags/{release_tag_prefix}'
+)
+build_condition = publish_condition | (context.github.event_name == 'workflow_dispatch')
 
 wheel_platforms = tuple(
     replace(
@@ -44,7 +48,7 @@ build_jobs = MaturinBuildSuite(
 release_workflow = Workflow(
     name='Build and Release (Python)',
     on=Events(
-        push=PushEvent(branches=['main'], tags=['*']),
+        push=PushEvent(branches=['main'], tags=[f'{release_tag_prefix}*']),
         pull_request=PullRequestEvent(),
         workflow_dispatch=WorkflowDispatchEvent(),
     ),
@@ -98,7 +102,7 @@ release_workflow = Workflow(
                     permissions=Permissions(id_token='write', contents='write'),  # noqa: S106
                 ),
             ],
-            condition=build_condition,
+            condition=publish_condition,
             needs=list(build_jobs.keys()),
             environment=Environment('pypi'),
         ),
@@ -110,7 +114,7 @@ release_workflow = Workflow(
                 SetupRust(),
                 script(f'cargo publish --token {context.secrets.CARGO_REGISTRY_TOKEN}'),
             ],
-            condition=build_condition,
+            condition=publish_condition,
             needs=list(build_jobs.keys()),
         ),
     },
