@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.4.0...gluex-rs-v0.4.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **ci:** Restore aarch64 manylinux wheels for ring ([11bd8d3](https://github.com/denehoffman/gluex-rs/commit/11bd8d374917f2c81ccf4623dab3993ad5897814))
+
 ## [0.4.0](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.3.3...gluex-rs-v0.4.0) (2026-12-16)
 
 
