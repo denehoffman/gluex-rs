@@ -1,5 +1,78 @@
 # Changelog
 
+## [0.4.0](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.3.3...gluex-rs-v0.4.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** require laddu 0.35 for native wave tags
+* **selection:** supply rf=RFConfig(max_side_bucket=...) when subtracting accidentals to specify the RF window for the production.
+* **examples:** In the regularization example, --criterion only sorts the refits. Use --test-waves to request a test score. JSON output now attaches test_nll to the requested refit and omits the selected record.
+* **pawian:** Remove particles= from write_pawian and pawian_sink. Use final_state_names for explicit ordering and set weights=True to preserve non-unit weights or weights=False to discard them. PawianSink::new now takes a path and accepts with_final_state.
+* **fsroot:** Remove particles= from the Python FSRoot API. Use final_state_names to label input slots or choose output order. FsRootSource::new and FsRootSink::new take a path and support with_final_state_names.
+* **amptools:** Drop particles= from the Python AmpTools APIs. Pass final_state_names for empty trees or ambiguous output. AmpToolsSource::new now takes only a path and accepts ordered slots through with_final_state_names.
+* **pawian:** defer configuration generation and launch scripts
+* **deps:** update laddu to 0.34.0
+* **deps:** Rust callers sharing laddu types must use laddu 0.33. The Python package now requires laddu 0.33.
+* **generation:** Rust callers using gluex-rs particle conversions with hddm must use hddm 0.3.
+* **io:** FSRoot exports omit the s12 and s23 branches. Compute invariant masses from the stored four-vectors.
+
+### Features
+
+* **amptools:** Import configuration files as laddu models ([c4fd3c5](https://github.com/denehoffman/gluex-rs/commit/c4fd3c5429e662a19d65e8c05774be018a72cc72))
+* **amptools:** Infer final states and select input weights ([df47a42](https://github.com/denehoffman/gluex-rs/commit/df47a42617a8e51d28af96dc6c0b3782bacb7843))
+* **amptools:** Write native event trees from laddu datasets ([a02438d](https://github.com/denehoffman/gluex-rs/commit/a02438da5bd8cc3efeb1016426c1a246723d6405))
+* **channels:** Build laddu channels from ReactionFilter configs ([85ce078](https://github.com/denehoffman/gluex-rs/commit/85ce078f689758a48c71eceb3d4359b721cfd439))
+* **datasets:** Pair accepted and thrown MC files by run ([d3d5363](https://github.com/denehoffman/gluex-rs/commit/d3d53638ee81ddc9f1ba1d3eff7585ef956fa879))
+* **datasets:** Resolve merged production data paths ([8c8b8bd](https://github.com/denehoffman/gluex-rs/commit/8c8b8bd716c37565802af85bf5b6203053e83850))
+* **examples:** Let users choose which wave set to test ([179360b](https://github.com/denehoffman/gluex-rs/commit/179360b834faa6b5bb8c4d6b26f7e8f2ef54ea47))
+* Expand GlueX analysis and external fit workflows ([8954c23](https://github.com/denehoffman/gluex-rs/commit/8954c23919ef4d71e488e99c9bf4787293a0b1f3))
+* **fsroot:** Infer particle slots and validate weight branches ([9066db3](https://github.com/denehoffman/gluex-rs/commit/9066db390e7b829f80c9d7b66646558d668fa9ec))
+* **generation:** Migrate the HDDM writer to hddm-rs 0.3 ([5b9cffa](https://github.com/denehoffman/gluex-rs/commit/5b9cffaf92425f600148f02ed564bce8e302ad31))
+* **generation:** Plan run allocations from tagged flux ([203d6ea](https://github.com/denehoffman/gluex-rs/commit/203d6ea7626cac9f947be06bb77023e71d10eb14))
+* **generation:** Write per-run HDDM files from a run plan ([59ee7b5](https://github.com/denehoffman/gluex-rs/commit/59ee7b505bf0bb13342eda458f4af18da13980fe))
+* **io:** Construct tree schemas from ReactionFilter reactions ([06d8748](https://github.com/denehoffman/gluex-rs/commit/06d87481c176f584e1020de2cf9cc601bd37c28b))
+* **io:** Link accepted and thrown MC entries ([cc67fe2](https://github.com/denehoffman/gluex-rs/commit/cc67fe2791f6a184c53c2d5da0d56c603df323ae))
+* **io:** Project positions and indexed scalars from Analysis Trees ([31781da](https://github.com/denehoffman/gluex-rs/commit/31781dabe5a4040cf45d65504e6422491114d894))
+* **io:** Read native Analysis Trees without CERN ROOT ([b9f04c4](https://github.com/denehoffman/gluex-rs/commit/b9f04c46d55519e72b9f6e1cbecf814485e3b80d))
+* **io:** Read native GlueX Thrown Trees ([fb156a0](https://github.com/denehoffman/gluex-rs/commit/fb156a0588cb8c1c54161d5c03a52e57746c4e13))
+* **io:** Select Analysis Tree combinations before flattening ([5f77441](https://github.com/denehoffman/gluex-rs/commit/5f774416ff762b9c9bdbc78ebdcd733abc61304d))
+* **moments:** Adapt GlueX datasets for momentous extraction ([69bff44](https://github.com/denehoffman/gluex-rs/commit/69bff442b7752acedb22992b3beacbbfea3e6065))
+* **pawian:** Infer output particles and guard against weight loss ([c22a670](https://github.com/denehoffman/gluex-rs/commit/c22a670861b4b1c9453420fb04889e6e26f3f732))
+* **pdg:** Add edition-pinned quantity and measurement lookups ([3f617cf](https://github.com/denehoffman/gluex-rs/commit/3f617cf6296740022a5afe8af2f11496fefa131b))
+* **pdg:** Convert pinned values to laddu estimates ([858fea3](https://github.com/denehoffman/gluex-rs/commit/858fea33a53411c8787606e18519a00b25cebd5e))
+* **plotting:** Add GlueX Matplotlib style and Preliminary logo ([3677ad7](https://github.com/denehoffman/gluex-rs/commit/3677ad7fbb22006c4655c0766e81bfeaff8a19f7))
+* **plotting:** Add kinematic-fit and invariant-mass diagnostics ([4116f20](https://github.com/denehoffman/gluex-rs/commit/4116f20051a926bce1f1cae96380efe4b32928b7))
+* **pwa:** Build polarized two-pseudoscalar photoproduction models ([2aaf1b6](https://github.com/denehoffman/gluex-rs/commit/2aaf1b64e614230f3eec60d0c05f44dbcb8800da))
+* **pwa:** Expose native laddu wave tags for resonance projections ([b492760](https://github.com/denehoffman/gluex-rs/commit/b4927605787d327fd8af9e0c2840e1a140d8c00b))
+* **rucio:** List and download analysis datasets with a configured client ([7f8e892](https://github.com/denehoffman/gluex-rs/commit/7f8e892f5ff75caf6b03c2255c407b51382771fb))
+* **selection:** Add hybrid RF subtraction and cut-flow plots ([ad541c1](https://github.com/denehoffman/gluex-rs/commit/ad541c1276185c25702230890359ffe9e71bc527))
+* **selection:** Vary accidental scales by CCDB assignment and region ([672c7e4](https://github.com/denehoffman/gluex-rs/commit/672c7e49e76a4216a39713eab5c0b11c0580c19b))
+* **systematics:** Compare systematic variations with the Barlow diagnostic ([4ae3c50](https://github.com/denehoffman/gluex-rs/commit/4ae3c504aaba80c2566fdfcfc15bed8d745772df))
+
+
+### Bug Fixes
+
+* **io:** Drop FSRoot invariant branches and support single-particle final states ([f892822](https://github.com/denehoffman/gluex-rs/commit/f892822da5b41528c608a3afe0a86fa376402ffb))
+* **io:** Publish Pawian and HDDM outputs atomically ([cacd00e](https://github.com/denehoffman/gluex-rs/commit/cacd00e3cc4ef20ae9b0c7bd58c64106bccee96b))
+* **io:** Read ROOT 6.40 FSRoot and AmpTools trees with uproot ([c2e3fc6](https://github.com/denehoffman/gluex-rs/commit/c2e3fc637acc5df88d2041be6fdb85dd0eefa155))
+* **io:** Reject nonfinite Pawian weights and momenta ([74ba6f9](https://github.com/denehoffman/gluex-rs/commit/74ba6f9185dbd4501602aaa0127a4e7f249ddbf4))
+* **io:** Stream FSRoot sink batches ([ddf59ce](https://github.com/denehoffman/gluex-rs/commit/ddf59ceca2ab07b03c1f3fddea0a21cda1026d14))
+* **io:** Stream Pawian event batches ([b30facb](https://github.com/denehoffman/gluex-rs/commit/b30facbd5caf009da72342759d30b06c9ca2fe0c))
+* **io:** Validate ROOT branch lengths while streaming ([99f2c21](https://github.com/denehoffman/gluex-rs/commit/99f2c2186012bc01313a3c8552ca1fd8bca5352e))
+* **lumi:** Exclude noncoherent runs from polarized fallback ([a26c04f](https://github.com/denehoffman/gluex-rs/commit/a26c04fbfcb5f0ce40a4a7df898ac30929bcfe28))
+* **lumi:** Match tagger calibration rows by channel ID ([1f07df1](https://github.com/denehoffman/gluex-rs/commit/1f07df15d8f5225e32edd322b137394b8dd27c04))
+* **lumi:** Propagate correlated luminosity uncertainties ([98c5e38](https://github.com/denehoffman/gluex-rs/commit/98c5e38bc2d4c74b353253763edc661dca713668))
+* **pdg:** Accept charge signs in edition-pinned identifiers ([51eb7cd](https://github.com/denehoffman/gluex-rs/commit/51eb7cd5a8224e0d785f6b47754b42bc25126c82))
+
+
+### Miscellaneous Chores
+
+* **deps:** Require laddu 0.35 for native wave tags ([b9dc1ed](https://github.com/denehoffman/gluex-rs/commit/b9dc1ed2a83dedb981744d6c1550195fd48c2fa7))
+* **deps:** Update laddu to 0.33.0 ([8ee856f](https://github.com/denehoffman/gluex-rs/commit/8ee856ffc8cccef58151f0c9bf1969b8ba0087b4))
+* **deps:** Update laddu to 0.34.0 ([80daf3b](https://github.com/denehoffman/gluex-rs/commit/80daf3b9e74be3adaf86853371640ce87f28e692))
+* **pawian:** Defer configuration generation and launch scripts ([59a915a](https://github.com/denehoffman/gluex-rs/commit/59a915a13e963ca46ae72be7f5b1a0df741146a5))
+
 ## [0.3.3](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.3.2...gluex-rs-v0.3.3) (2026-12-05)
 
 
