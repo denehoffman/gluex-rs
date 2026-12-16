@@ -6,7 +6,7 @@ name: Build and Release (Python)
     branches:
       - main
     tags:
-      - "*"
+      - gluex-rs-v*
   pull_request: ~
   workflow_dispatch: ~
 jobs:
@@ -63,7 +63,7 @@ jobs:
     needs:
       - build-test-check
       - test-moments
-    if: ${{ (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch')) }}
+    if: ${{ (((github.event_name == 'push') && startsWith(github.ref, 'refs/tags/gluex-rs-v')) || (github.event_name == 'workflow_dispatch')) }}
     runs-on: ${{ matrix.platform.runner }}
     strategy:
       matrix:
@@ -141,7 +141,7 @@ jobs:
     needs:
       - build-test-check
       - test-moments
-    if: ${{ (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch')) }}
+    if: ${{ (((github.event_name == 'push') && startsWith(github.ref, 'refs/tags/gluex-rs-v')) || (github.event_name == 'workflow_dispatch')) }}
     runs-on: ${{ matrix.platform.runner }}
     strategy:
       matrix:
@@ -210,7 +210,7 @@ jobs:
     needs:
       - build-test-check
       - test-moments
-    if: ${{ (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch')) }}
+    if: ${{ (((github.event_name == 'push') && startsWith(github.ref, 'refs/tags/gluex-rs-v')) || (github.event_name == 'workflow_dispatch')) }}
     runs-on: ${{ matrix.platform.runner }}
     strategy:
       matrix:
@@ -269,7 +269,7 @@ jobs:
     needs:
       - build-test-check
       - test-moments
-    if: ${{ (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch')) }}
+    if: ${{ (((github.event_name == 'push') && startsWith(github.ref, 'refs/tags/gluex-rs-v')) || (github.event_name == 'workflow_dispatch')) }}
     runs-on: ${{ matrix.platform.runner }}
     strategy:
       matrix:
@@ -319,7 +319,7 @@ jobs:
     needs:
       - build-test-check
       - test-moments
-    if: ${{ (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch')) }}
+    if: ${{ (((github.event_name == 'push') && startsWith(github.ref, 'refs/tags/gluex-rs-v')) || (github.event_name == 'workflow_dispatch')) }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout Repository
@@ -345,7 +345,7 @@ jobs:
       - windows
       - macos
       - sdist
-    if: ${{ (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch')) }}
+    if: ${{ ((github.event_name == 'push') && startsWith(github.ref, 'refs/tags/gluex-rs-v')) }}
     runs-on: ubuntu-22.04
     environment: pypi
     steps:
@@ -366,7 +366,7 @@ jobs:
       - windows
       - macos
       - sdist
-    if: ${{ (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch')) }}
+    if: ${{ ((github.event_name == 'push') && startsWith(github.ref, 'refs/tags/gluex-rs-v')) }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout Repository
