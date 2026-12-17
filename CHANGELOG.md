@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.5.0...gluex-rs-v0.5.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **ccdb:** Avoid scanning unrelated calibration assignments ([#37](https://github.com/denehoffman/gluex-rs/issues/37)) ([747fea2](https://github.com/denehoffman/gluex-rs/commit/747fea2b66cde56f10365a3435a31039c0264e4a))
+
 ## [0.5.0](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.4.1...gluex-rs-v0.5.0) (2026-12-17)
 
 
