@@ -22,6 +22,23 @@ use std::{
     },
 };
 
+// The default variation covers most assignments. On snapshots without planner
+// statistics, likely() steers SQLite toward the much more selective table
+// and constant-set indexes without requiring particular index names.
+const ASSIGNMENT_QUERY: &str = "SELECT
+        a.id, a.created, a.constantSetId,
+        cs.id, cs.created, cs.modified, cs.vault, cs.constantTypeId,
+        rr.runMin, rr.runMax
+    FROM constantSets cs
+    JOIN assignments a ON a.constantSetId = cs.id
+    LEFT JOIN runRanges rr ON rr.id = a.runRangeId
+    WHERE cs.constantTypeId = ?
+      AND likely(a.variationId = ?)
+      AND (rr.id IS NULL
+           OR (rr.runMin <= rr.runMax
+               AND ((? = 1 AND rr.runMin <= ?)
+                    OR (? = 0 AND rr.runMax >= ? AND rr.runMin <= ?))))";
+
 fn normalize_path(base: &str, path: &str) -> String {
     let mut segments: Vec<String> = Vec::new();
     let mut push_parts = |value: &str| {
@@ -854,21 +871,7 @@ impl TypeTableHandle {
         let max_run = *runs.iter().max().expect("runs were checked as non-empty");
         let connection = self.db.connection();
         crate::execution::with_sqlite_progress(&connection, options, || -> CCDBResult<_> {
-            let mut stmt = connection.prepare_cached(
-                "SELECT
-                 a.id, a.created, a.constantSetId,
-                 cs.id, cs.created, cs.modified, cs.vault, cs.constantTypeId,
-                 rr.runMin, rr.runMax
-             FROM assignments a
-             JOIN constantSets cs ON cs.id = a.constantSetId
-             LEFT JOIN runRanges rr ON rr.id = a.runRangeId
-             WHERE cs.constantTypeId = ?
-               AND a.variationId = ?
-               AND (rr.id IS NULL
-                    OR (rr.runMin <= rr.runMax
-                        AND ((? = 1 AND rr.runMin <= ?)
-                             OR (? = 0 AND rr.runMax >= ? AND rr.runMin <= ?))))",
-            )?;
+            let mut stmt = connection.prepare_cached(ASSIGNMENT_QUERY)?;
             let raw_candidates = stmt
                 .query_map(
                     (
@@ -946,5 +949,45 @@ impl TypeTableHandle {
                 ))
             })
             .collect::<CCDBResult<BTreeMap<RunNumber, Data>>>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ASSIGNMENT_QUERY;
+    use rusqlite::{Connection, StatementStatus};
+
+    #[test]
+    fn assignment_lookup_skips_unrelated_tables() -> rusqlite::Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../../tests/fixtures/ccdb.sql"))?;
+        // Production snapshots have these indexes, often without planner statistics.
+        db.execute_batch(
+            "CREATE INDEX by_type ON constantSets(constantTypeId);
+             CREATE INDEX by_set ON assignments(constantSetId);
+             CREATE INDEX by_variation ON assignments(variationId);",
+        )?;
+        let lookup = || -> rusqlite::Result<_> {
+            let mut stmt = db.prepare(ASSIGNMENT_QUERY)?;
+            let mut ids = stmt
+                .query_map([81, 1, 0, 2, 0, 2, 2], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            ids.sort_unstable();
+            assert_eq!(ids, [76, 230_266]);
+            Ok(stmt.get_status(StatementStatus::VmStep))
+        };
+        let before = lookup()?;
+        db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1000)
+             INSERT INTO assignments (id, variationId, runRangeId, constantSetId)
+             SELECT 1000000+i, 1, 1, 900009 FROM ids;",
+        )?;
+        // Count SQLite instructions so the test is independent of machine speed.
+        let after = lookup()?;
+        assert!(
+            after < 2 * before,
+            "lookup grew from {before} to {after} steps"
+        );
+        Ok(())
     }
 }
