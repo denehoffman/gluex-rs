@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.4.1...gluex-rs-v0.5.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **io:** ROOT support is included in the standard installation. Remove root-io from requested Python extras and use laddu 0.35.2 or later in the 0.35 series.
+
+### Features
+
+* **io:** Use froot for ROOT files and filter exclusive decays ([856b4ee](https://github.com/denehoffman/gluex-rs/commit/856b4eeff1a1381136bfb6f36267cbc337aba2e7))
+
 ## [0.4.1](https://github.com/denehoffman/gluex-rs/compare/gluex-rs-v0.4.0...gluex-rs-v0.4.1) (2026-12-16)
 
 
