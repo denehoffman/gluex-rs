@@ -18,7 +18,7 @@ repos:
         pass_filenames: false
       - id: maturin-gluex-rs-py
         name: maturin build gluex-rs-py
-        entry: uvx maturin develop --uv --generate-stubs --extras root-io,plots,tests
+        entry: uvx maturin develop --uv --generate-stubs --extras plots,tests
         language: system
         pass_filenames: false
       - id: ruff

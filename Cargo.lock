@@ -1230,12 +1230,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "downcast"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1435fa1053d8b2fbbe9be7e97eca7f33d37b28409959813daefc1446a14247f1"
-
-[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1450,6 +1444,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9257efc836b1fe3f741279666a5cb3f07de0df811999630ad1734849f18240d7"
 
 [[package]]
+name = "froot"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bca357bd6a17928b78cc55cc12c0d89fbe2b2f3c6bb7db84ea4e94b629692e4d"
+dependencies = [
+ "adler2",
+ "libdeflate-sys",
+ "liblzma-sys",
+ "lz4_flex",
+ "miniz_oxide",
+ "simd-adler32",
+ "xxhash-rust",
+ "zstd-sys",
+]
+
+[[package]]
 name = "fs4"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1549,9 +1559,9 @@ dependencies = [
 
 [[package]]
 name = "ganesh"
-version = "0.32.2"
+version = "0.32.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b48832ed0778674f8560ad6a005931fc500dc6cdbf828cee653b531c64eedad"
+checksum = "9c2d4db8b7ee684010293db4dc03a27f99cac44c42edc8e7352d1e6a95c66ec9"
 dependencies = [
  "ciborium",
  "ctrlc",
@@ -1674,6 +1684,7 @@ dependencies = [
  "criterion",
  "dashmap",
  "fastrand",
+ "froot",
  "hddm",
  "hddm-rs",
  "heck",
@@ -1683,7 +1694,6 @@ dependencies = [
  "lazy_static",
  "memchr",
  "numpy",
- "oxyroot",
  "parking_lot 0.12.5",
  "pdg-rs",
  "polars",
@@ -2146,15 +2156,6 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "itertools"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba291022dbbd398a455acf126c1e341954079855bc60dfdda641363bd6922569"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
@@ -2208,9 +2209,9 @@ dependencies = [
 
 [[package]]
 name = "laddu"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce18c469e0e49154e0a94ecf9ca7b797716875b5e003ee994f88bae72b5b384c"
+checksum = "8b3171f87539b55ad2af4d71bac0c7cf95207d5657923845373ae41ac4e510be"
 dependencies = [
  "laddu-amplitudes",
  "laddu-autodiff",
@@ -2228,9 +2229,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-amplitudes"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0f5155229f406d7c6b6a57a2abf0577dac2c02cef29ccac2e89d1ee11ecede1"
+checksum = "a280f4593e09e59f333a781b5827d083213a4d966c7cf3f9c308ac01467567ff"
 dependencies = [
  "laddu-expr",
  "laddu-kernel",
@@ -2241,9 +2242,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-autodiff"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "558d4c4217df02972872ca457d237ed3d5aaaea30475d4acbcf2eff8970b04d3"
+checksum = "b716cd9310373e725e1236df88bea2b26e6a8a73866b7c2ac7ddf1673f50e7ed"
 dependencies = [
  "laddu-compile",
  "laddu-expr",
@@ -2255,9 +2256,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-cas-macros"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afb2e847e8bb8fc26efbacec8ff420e5ba7a0b235009c3a2991ff7264eade07c"
+checksum = "6ad1390e6da71f214836a23a96cd397ea632c62f3b501163e238f3006dbc67e0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2266,9 +2267,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-compile"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66153975e853f24682a126e9680f1870fdf5d6859f1c7a172ab0424fafcd14f9"
+checksum = "0123f42073ec7e858452bbdfb6e945dcdcdc8d249cf8dbbd6d74f66af3013f52"
 dependencies = [
  "egg",
  "good_lp",
@@ -2282,12 +2283,13 @@ dependencies = [
 
 [[package]]
 name = "laddu-data"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02ef53e3e185754faa6568268da93eb32b18665be48c5b2052c967aaa36903b0"
+checksum = "8217b746cfeda1c8b7ec9480b47882e610ed9689279a43cf678cb01e8ea417e3"
 dependencies = [
  "accurate",
  "arrow",
+ "froot",
  "glob",
  "indexmap",
  "laddu-memory",
@@ -2295,7 +2297,6 @@ dependencies = [
  "log",
  "nalgebra",
  "num",
- "oxyroot",
  "parquet",
  "rayon",
  "serde",
@@ -2304,9 +2305,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-expr"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74aaf5912d4725f5c4fa588754134d9f9ba1a28600fb07d8421c6329585e63ea"
+checksum = "053100197cc64850feb196ee612afee0f291a2d8685e57033bf2b8d65630969c"
 dependencies = [
  "auto_ops",
  "fastrand",
@@ -2318,9 +2319,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-fit"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a51293f233bcfb5808338b52a2464e5177d079c2c29d1604e07e3471adbfc3af"
+checksum = "de7545c078a52ecc491d690911146247905a26d4cb6ba59a55e8a49b53f20248"
 dependencies = [
  "ganesh",
  "laddu-expr",
@@ -2334,9 +2335,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-generation"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba5b57562e5c15271802f8dff5401ecfb762d71721764781bf662de482c0a6e7"
+checksum = "79b890471c50cb430b532ef916bc7488f577f3b39133fd313bbae7fbaebc763e"
 dependencies = [
  "laddu-compile",
  "laddu-data",
@@ -2353,9 +2354,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-kernel"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12479587b4b0dd88bae993ec4c343b6c9c8a4d1278ffbd0443f80681f600ef5d"
+checksum = "5255d733fab65698f70cc85d2bc68bcf106342ed1236e8411dfb497d8cefd7b7"
 dependencies = [
  "laddu-expr",
  "num",
@@ -2365,9 +2366,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-likelihood"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ab5e481a5712f259e5c61332acb22ee6360e510b653fc6cf8e54ff428e90f0f"
+checksum = "4f0d34b2eac64fc393b17211deeaf67488bfa39d5fec27f519bd8f04be6349a7"
 dependencies = [
  "auto_ops",
  "laddu-compile",
@@ -2383,9 +2384,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-memory"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bef0addea0ced44a26525e0fe12c137f9b34d67a63275b80ab389b500ea5e32"
+checksum = "434869405213aee5d0ae928fb79c3895c36b6ea31f661ca4063b4d6ca7f06c3a"
 dependencies = [
  "objc2-metal",
  "serde",
@@ -2396,9 +2397,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-physics"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b48776eb8f51ebd0548e09c409f15af643e69c5774dc56bed7574810d3afa84"
+checksum = "a06fddd051c8db11f90767aa9bfccfb5fbe16e144db16d3ceab5584999f20acb"
 dependencies = [
  "approx",
  "auto_ops",
@@ -2417,9 +2418,9 @@ dependencies = [
 
 [[package]]
 name = "laddu-runtime"
-version = "0.35.0"
+version = "0.35.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f1c0104b8315ba83640851cbcd2ff8e0fb71f365b061959807c85bac3537f4"
+checksum = "b243f180e368fe277e6e107cdb5936bd5ebd76750b61a9dd23cddb192ca2df9b"
 dependencies = [
  "laddu-autodiff",
  "laddu-compile",
@@ -2510,6 +2511,26 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libdeflate-sys"
+version = "1.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1be553e65dd566bc924b53a099b6ada959e724965b3599d4414f8e472ef393a0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "liblzma-sys"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c7e3581f367a78d7b7e7ae948d023310556f0cfc13156c2e4e00e25616492b9"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+]
 
 [[package]]
 name = "libm"
@@ -2629,17 +2650,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
 dependencies = [
  "twox-hash",
-]
-
-[[package]]
-name = "lzma-sys"
-version = "0.1.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5fda04ab3764e6cde78b9974eec4f779acaba7c4e84b36eca3cf77c581b85d27"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
 ]
 
 [[package]]
@@ -3069,29 +3079,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87951d615e539b79093477ecd12fd25e8870d41a7f842dfb76bbda747f971117"
 
 [[package]]
-name = "oxyroot"
-version = "0.1.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7224dde8a35df334e6b20167795e93bc2f447b3422337268c0abce71556be64"
-dependencies = [
- "chrono",
- "downcast",
- "flate2",
- "itertools 0.12.1",
- "lazy_static",
- "log",
- "lz4",
- "num",
- "num-derive",
- "num-traits",
- "paste",
- "regex",
- "trait-set",
- "uuid",
- "xz2",
-]
-
-[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3193,12 +3180,6 @@ dependencies = [
  "twox-hash",
  "zstd 0.14.2",
 ]
-
-[[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pdg-rs"
@@ -4858,9 +4839,9 @@ dependencies = [
 
 [[package]]
 name = "simd-adler32"
-version = "0.3.9"
+version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "703d5c7ef118737c72f1af64ad2f6f8c5e1921f818cdcb97b8fe6fc69bf66214"
+checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "simd-json"
@@ -5397,17 +5378,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
-]
-
-[[package]]
-name = "trait-set"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b79e2e9c9ab44c6d7c20d5976961b47e8f49ac199154daa514b77cd1ab536625"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 1.0.109",
 ]
 
 [[package]]
@@ -6049,18 +6019,9 @@ checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
 
 [[package]]
 name = "xxhash-rust"
-version = "0.8.18"
+version = "0.8.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aee1b19627c7c60102ab80d3a9cbe18de90bfe03bfa6c3715447681f0e8c8af6"
-
-[[package]]
-name = "xz2"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "388c44dc09d76f1536602ead6d325eb532f5c122f17782bd57fb47baeeb767e2"
-dependencies = [
- "lzma-sys",
-]
+checksum = "550a2b930b62486a393c52d5c3b84bff264b28aa437ed64694d31e93b1757af7"
 
 [[package]]
 name = "yoke"

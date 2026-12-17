@@ -1,13 +1,13 @@
-"""Native Analysis Tree fixtures for the uproot reader."""
+"""Native Analysis Tree fixtures for the froot reader."""
 
 from pathlib import Path
 
-import awkward as ak
 import gluex
 import laddu
 import numpy as np
 import pytest
-import uproot
+
+from .root_fixture import write_tree
 
 FIXTURES = Path(__file__).resolve().parents[2] / 'tests' / 'fixtures' / 'analysis_tree'
 
@@ -188,8 +188,7 @@ def test_inspection_discovers_position_slots(tmp_path: Path) -> None:
         'Photon__NeutralIndex',
         'PiPlus__X4_Measured',
     ]
-    with uproot.recreate(path) as root:
-        root.mktree('Positions', dict.fromkeys(names, 'float64'))
+    write_tree(path, 'Positions', dict.fromkeys(names, np.empty(0)))
     tree = gluex.io.inspect_tree(path)
     assert tree.beam.has_fitted_x4
     assert tree.beam.fitted_x4.branch == 'ComboBeam__X4_KinFit'
@@ -212,35 +211,27 @@ def test_inspection_discovers_position_slots(tmp_path: Path) -> None:
 def counted_tree(tmp_path: Path) -> Path:
     """Two combos and two hypotheses, with a different ordering for each."""
     path = tmp_path / 'counted.root'
-    with uproot.recreate(path) as root:
-        root.mktree(
-            'Analysis',
-            {
-                'RunNumber': np.array([31057], dtype=np.uint32),
-                'EventNumber': np.array([7], dtype=np.uint64),
-                'Combos': ak.zip(
-                    {
-                        'ComboBeam__BeamIndex': [[0, 0]],
-                        'Proton__ChargedIndex': [[1, 0]],
-                        'Photon__NeutralIndex': [[0, 1]],
-                        'Invalid__ChargedIndex': [[0, 2]],
-                        'Quality': [[2.5, 3.5]],
-                        'ChiSq_KinFit': [[6.0, 1.0]],
-                        'NDF_KinFit': [[2, 1]],
-                    }
-                ),
-                'ChargedHypos': ak.zip(
-                    {
-                        'ChargedHypo__dEdx_CDC': [[10.0, 20.0]],
-                        'Bad__ChargedIndex': [[0, 1]],
-                    }
-                ),
-                'NeutralHypos': ak.zip({'NeutralHypo__Energy_BCAL': [[3.0, 4.0]]}),
-                'Beam': ak.zip({'Beam__PID': [[22]]}),
+    write_tree(
+        path, 'Analysis',
+        {'RunNumber': np.array([31057], dtype=np.uint32), 'EventNumber': np.array([7], dtype=np.uint64)},
+        {
+            'NumCombos': {
+                'ComboBeam__BeamIndex': [[0, 0]],
+                'Proton__ChargedIndex': [[1, 0]],
+                'Photon__NeutralIndex': [[0, 1]],
+                'Invalid__ChargedIndex': [[0, 2]],
+                'Quality': [[2.5, 3.5]],
+                'ChiSq_KinFit': [[6.0, 1.0]],
+                'NDF_KinFit': [[2, 1]],
             },
-            counter_name=lambda group: 'Num' + group,
-            field_name=lambda _group, name: name,
-        )
+            'NumChargedHypos': {
+                'ChargedHypo__dEdx_CDC': [[10.0, 20.0]],
+                'Bad__ChargedIndex': [[0, 1]],
+            },
+            'NumNeutralHypos': {'NeutralHypo__Energy_BCAL': [[3.0, 4.0]]},
+            'NumBeam': {'Beam__PID': [[22]]},
+        },
+    )
     return path
 
 
@@ -364,24 +355,18 @@ def test_fit_cut_needs_no_beam_vector_or_projected_fit_fields(counted_tree: Path
 
 def test_fit_cut_keeps_nonconsecutive_combos_across_batches(tmp_path: Path) -> None:
     path = tmp_path / 'fit.root'
-    with uproot.recreate(path) as root:
-        root.mktree(
-            'Analysis',
-            {
-                'RunNumber': np.array([31057], dtype=np.uint32),
-                'EventNumber': np.array([7], dtype=np.uint64),
-                'Combos': ak.zip(
-                    {
-                        'ComboBeam__BeamIndex': [[0, 1, 0, 1, 2, 0, 2]],
-                        'ChiSq_KinFit': [[-1.0, 0.0, np.nan, np.inf, 3.0, 4.0, 3.0]],
-                        'NDF_KinFit': [[1, 1, 1, 1, 0, 2, 2]],
-                        'RFTime_Measured': [[10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]],
-                    }
-                ),
+    write_tree(
+        path, 'Analysis',
+        {'RunNumber': np.array([31057], dtype=np.uint32), 'EventNumber': np.array([7], dtype=np.uint64)},
+        {
+            'NumCombos': {
+                'ComboBeam__BeamIndex': [[0, 1, 0, 1, 2, 0, 2]],
+                'ChiSq_KinFit': [[-1.0, 0.0, np.nan, np.inf, 3.0, 4.0, 3.0]],
+                'NDF_KinFit': [[1, 1, 1, 1, 0, 2, 2]],
+                'RFTime_Measured': [[10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]],
             },
-            counter_name=lambda group: 'Num' + group,
-            field_name=lambda _group, name: name,
-        )
+        },
+    )
     schema = gluex.io.AnalysisTreeSchema(p4s={})
     cuts = gluex.io.AnalysisTreeCuts(max_chi2_ndf=2)
     data = gluex.io.read_analysis_tree(path, schema=schema, cuts=cuts)

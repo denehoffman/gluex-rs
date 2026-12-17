@@ -106,7 +106,7 @@ directory name, with no wildcards.
 Install the optional GlueX Rucio client and the Analysis Tree reader.
 
 ```sh
-pip install "gluex-rs[rucio,root-io]"
+pip install "gluex-rs[rucio]"
 ```
 
 The `rucio` extra installs `rucio-clients-gluex`. If your environment already

@@ -4,6 +4,10 @@
 
 If you already know RCDB and CCDB, the central idea is straightforward: open both SQLite snapshots once, build lazy typed queries, and collect immutable results that retain their run selection, calibration time, variation, omissions, and source paths.
 
+Rust and Python use [froot](https://github.com/denehoffman/froot) for all
+[ROOT input and output](docs/format-io.md#root-compatibility). ROOT support
+is included in the standard installation.
+
 ## Start here
 
 - [Install and open the databases](docs/getting-started.md)

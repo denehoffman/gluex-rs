@@ -7,14 +7,14 @@ use super::{
     channels::channels::PyReaction,
     core::PyParticle,
     io::io::DatasetResult,
-    root_tree::{Entry, RootTree, TreeScan, invalid, lorentz_vector},
+    root_tree::{Entry, RootTree, TreeScan, invalid},
 };
 
 const RUN: &str = "RunNumber";
 const EVENT: &str = "EventNumber";
 pub(super) const COUNT: &str = "NumThrown";
 pub(super) const PID: &str = "Thrown__PID";
-const PARENT: &str = "Thrown__ParentIndex";
+pub(super) const PARENT: &str = "Thrown__ParentIndex";
 pub(super) const PARTICLE_P4: &str = "Thrown__P4";
 const BEAM_P4: &str = "ThrownBeam__P4";
 const WEIGHT: &str = "MCWeight";
@@ -116,18 +116,40 @@ struct Group {
 /// Ordered named four-vectors for a Thrown Tree.
 /// Repeated selections require one match per slot and use stored particle order.
 #[pyclass(module = "gluex.io", frozen, skip_from_py_object)]
+#[derive(Clone)]
 pub(crate) struct ThrownTreeSchema {
     slots: Vec<(String, ThrownTreeP4)>,
     groups: Vec<Group>,
+    output: Vec<usize>,
+    #[pyo3(get)]
+    pub(super) exclusive: bool,
 }
 
 #[pymethods]
 impl ThrownTreeSchema {
     /// Supply explicit selectors or a ReactionFilter reaction.
     /// With a reaction, the tree must store the declared parents and children.
+    /// Set exclusive=True to keep only complete matches of the reaction's
+    /// primary particles and decays. Extra particles also exclude the event.
+    /// Linked simulation excludes all combinations of every rejected parent.
+    /// Use project to return a subset of four-vectors in the requested order.
+    /// All reaction slots still participate in matching, even for project=[].
     #[new]
-    #[pyo3(signature = (p4s: "dict[str, ThrownTreeP4] | None" = None, *, reaction=None))]
-    fn new(p4s: Option<&Bound<'_, PyDict>>, reaction: Option<&PyReaction>) -> PyResult<Self> {
+    #[pyo3(signature = (p4s: "dict[str, ThrownTreeP4] | None" = None, *, reaction=None, exclusive=false, project=None))]
+    fn new(
+        p4s: Option<&Bound<'_, PyDict>>,
+        reaction: Option<&PyReaction>,
+        exclusive: bool,
+        project: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        if exclusive {
+            let reaction = reaction.ok_or_else(|| invalid("exclusive=True requires a reaction"))?;
+            if reaction.0.slots().iter().any(|s| s.particle().is_none()) {
+                return Err(invalid(
+                    "an exclusive reaction cannot contain an inclusive m0 slot",
+                ));
+            }
+        }
         let slots = match (p4s, reaction) {
             (Some(p4s), None) => explicit_slots(p4s)?,
             (None, Some(reaction)) => reaction_slots(reaction)?,
@@ -138,13 +160,37 @@ impl ThrownTreeSchema {
             }
         };
         let groups = particle_groups(&slots)?;
-        Ok(Self { slots, groups })
+        let output = if let Some(names) = project {
+            let mut output = Vec::with_capacity(names.len());
+            for name in names {
+                let index = slots
+                    .iter()
+                    .position(|(slot, _)| *slot == name)
+                    .ok_or_else(|| invalid(format!("unknown Thrown Tree output slot {name:?}")))?;
+                if output.contains(&index) {
+                    return Err(invalid(format!(
+                        "duplicate Thrown Tree output slot {name:?}"
+                    )));
+                }
+                output.push(index);
+            }
+            output
+        } else {
+            (0..slots.len()).collect()
+        };
+        Ok(Self {
+            output,
+            slots,
+            groups,
+            exclusive,
+        })
     }
 
     #[getter]
     fn p4s<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let p4s = PyDict::new(py);
-        for (name, selector) in &self.slots {
+        for &i in &self.output {
+            let (name, selector) = &self.slots[i];
             p4s.set_item(name, Py::new(py, selector.clone())?)?;
         }
         Ok(p4s)
@@ -239,11 +285,11 @@ fn particle_groups(slots: &[(String, ThrownTreeP4)]) -> PyResult<Vec<Group>> {
 impl Group {
     fn assign(
         &self,
-        plan: &Plan,
+        schema: &ThrownTreeSchema,
         pids: &[isize],
         parents: &[i32],
         selected: &mut [Option<usize>],
-    ) -> PyResult<()> {
+    ) -> PyResult<bool> {
         let parent = match self.parent {
             Parent::Any => Parent::Any,
             Parent::Primary => Parent::Primary,
@@ -266,15 +312,18 @@ impl Group {
             })
             .collect();
         if matches.len() != self.slots.len() {
+            if schema.exclusive {
+                return Ok(false);
+            }
             let names = self
                 .slots
                 .iter()
-                .map(|&slot| plan.names[slot].as_str())
+                .map(|&slot| schema.slots[slot].0.as_str())
                 .collect::<Vec<_>>();
             let parent_description = match self.parent {
                 Parent::Any => String::new(),
                 Parent::Primary => " with no stored parent".to_owned(),
-                Parent::Slot(slot) => format!(" with parent slot {:?}", plan.names[slot]),
+                Parent::Slot(slot) => format!(" with parent slot {:?}", schema.slots[slot].0),
             };
             return Err(invalid(format!(
                 "slots {} for PDG ID {}{parent_description} need exactly {} matching particles, found {}",
@@ -288,12 +337,48 @@ impl Group {
             if selected.contains(&Some(index)) {
                 return Err(invalid(format!(
                     "slot {:?} reuses thrown particle index {index}",
-                    plan.names[slot]
+                    schema.slots[slot].0
                 )));
             }
             selected[slot] = Some(index);
         }
-        Ok(())
+        Ok(true)
+    }
+}
+
+impl ThrownTreeSchema {
+    // Resolve parent groups before daughters even when the daughters occur
+    // first in the tree. A topology mismatch is distinct from corrupt input.
+    pub(super) fn resolve(&self, entry: &Entry) -> PyResult<Option<Vec<Option<usize>>>> {
+        let mut selected = vec![None; self.slots.len()];
+        if !self.groups.is_empty() {
+            let count = entry.integer::<usize>(COUNT)?;
+            let pids = entry
+                .array(PID, count, "thrown particles")?
+                .integers::<isize>()?;
+            let parents = entry
+                .array(PARENT, count, "thrown particles")?
+                .integers::<i32>()?;
+            for (index, &parent) in parents.iter().enumerate() {
+                if parent != -1
+                    && usize::try_from(parent).map_or(true, |p| p >= count || p == index)
+                {
+                    return Err(invalid(format!(
+                        "{PARENT}: particle {index} has invalid parent index {parent}"
+                    )));
+                }
+            }
+            // A reaction projects the beam and every stored final/decaying particle.
+            if self.exclusive && count + 1 != self.slots.len() {
+                return Ok(None);
+            }
+            for group in &self.groups {
+                if !group.assign(self, &pids, &parents, &mut selected)? {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(selected))
     }
 }
 
@@ -302,8 +387,9 @@ struct Plan {
     tree: String,
     entries: u64,
     names: Vec<String>,
-    groups: Vec<Group>,
+    schema: ThrownTreeSchema,
     has_beam: bool,
+    has_particles: bool,
     has_weight: bool,
     branches: Vec<String>,
 }
@@ -331,7 +417,7 @@ impl Plan {
     }
 }
 
-/// Project a native GlueX Thrown Tree into a lazy laddu Dataset, one row per event.
+/// Project a native GlueX Thrown Tree into a lazy laddu Dataset, one row per selected event.
 #[pyfunction]
 #[pyo3(signature = (path, *, schema, tree = None))]
 pub(crate) fn read_thrown_tree(
@@ -342,21 +428,36 @@ pub(crate) fn read_thrown_tree(
 ) -> PyResult<DatasetResult> {
     let path = std::fs::canonicalize(&path)
         .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
-    let root = RootTree::open(py, &path, tree, false)?;
-    let available = root.branches(py)?;
+    let root = RootTree::open(&path, tree, false)?;
+    let available = root.branches();
     let has_beam = schema
-        .slots
+        .output
         .iter()
-        .any(|(_, selector)| matches!(selector.0, Selection::Beam));
+        .any(|&i| matches!(schema.slots[i].1.0, Selection::Beam));
+    let has_particles = schema
+        .output
+        .iter()
+        .any(|&i| matches!(schema.slots[i].1.0, Selection::Particle { .. }));
     let has_weight = available.contains(WEIGHT);
-    let branches = projected_branches(&available, !schema.groups.is_empty(), has_beam, has_weight)
-        .map_err(|error| invalid(format!("{} ({}): {error}", path.display(), root.name)))?;
+    let branches = projected_branches(
+        &available,
+        !schema.groups.is_empty(),
+        has_particles,
+        has_beam,
+        has_weight,
+    )
+    .map_err(|error| invalid(format!("{} ({}): {error}", path.display(), root.name)))?;
     let plan = Arc::new(Plan {
         path,
         tree: root.name.clone(),
         entries: root.entries,
-        names: schema.slots.iter().map(|(name, _)| name.clone()).collect(),
-        groups: schema.groups.clone(),
+        names: schema
+            .output
+            .iter()
+            .map(|&i| schema.slots[i].0.clone())
+            .collect(),
+        has_particles,
+        schema: schema.clone(),
         has_beam,
         has_weight,
         branches,
@@ -376,13 +477,17 @@ pub(crate) fn read_thrown_tree(
 
 fn projected_branches(
     available: &BTreeSet<String>,
+    topology: bool,
     particles: bool,
     beam: bool,
     weights: bool,
 ) -> PyResult<Vec<String>> {
     let mut branches = vec![RUN, EVENT, COUNT];
+    if topology {
+        branches.extend([PID, PARENT]);
+    }
     if particles {
-        branches.extend([PID, PARENT, PARTICLE_P4]);
+        branches.push(PARTICLE_P4);
     }
     if beam {
         branches.push(BEAM_P4);
@@ -409,7 +514,6 @@ impl ThrownBatchFactory {
     #[pyo3(signature = (*, chunk_size, rank, nranks))]
     fn __call__(
         &self,
-        py: Python<'_>,
         chunk_size: Option<usize>,
         rank: usize,
         nranks: usize,
@@ -419,7 +523,7 @@ impl ThrownBatchFactory {
                 "Thrown Trees currently use laddu's generic partitioning",
             ));
         }
-        let root = RootTree::open(py, &self.0.path, Some(&self.0.tree), false)?;
+        let root = RootTree::open(&self.0.path, Some(&self.0.tree), false)?;
         if root.entries != self.0.entries {
             return Err(self
                 .0
@@ -443,54 +547,43 @@ struct ThrownBatches {
 }
 
 struct Row {
+    source_entry: u64,
     run: u32,
     event: u64,
     weight: f64,
     p4s: Vec<[f64; 4]>,
 }
 
-fn event_vectors(plan: &Plan, entry: &Entry<'_, '_>) -> PyResult<Vec<[f64; 4]>> {
-    let mut selected = vec![None; plan.names.len()];
-    let mut particles = None;
-    if !plan.groups.is_empty() {
-        let count = entry.value(COUNT)?.extract::<usize>()?;
-        let pids = entry
-            .array(PID, count, "thrown particles")?
-            .extract::<Vec<isize>>()?;
-        let parents = entry
-            .array(PARENT, count, "thrown particles")?
-            .extract::<Vec<i32>>()?;
-        for (index, &parent) in parents.iter().enumerate() {
-            if parent != -1 && usize::try_from(parent).map_or(true, |p| p >= count || p == index) {
-                return Err(invalid(format!(
-                    "{PARENT}: particle {index} has invalid parent index {parent}"
-                )));
-            }
-        }
-        for group in &plan.groups {
-            group.assign(plan, &pids, &parents, &mut selected)?;
-        }
-        particles = Some(entry.array(PARTICLE_P4, count, "thrown particles")?);
-    }
+fn event_vectors(
+    plan: &Plan,
+    entry: &Entry,
+    selected: &[Option<usize>],
+) -> PyResult<Vec<[f64; 4]>> {
+    let particles = if !plan.has_particles {
+        None
+    } else {
+        Some(entry.array(PARTICLE_P4, entry.integer(COUNT)?, "thrown particles")?)
+    };
     let beam = if plan.has_beam {
         Some(
-            lorentz_vector(&entry.value(BEAM_P4)?)
+            entry
+                .vector(BEAM_P4)
                 .map_err(|error| invalid(format!("{BEAM_P4}: {error}")))?,
         )
     } else {
         None
     };
-    selected
-        .into_iter()
+    plan.schema
+        .output
+        .iter()
+        .map(|&i| selected[i])
         .enumerate()
         .map(|(slot, index)| {
             let result = match index {
-                Some(index) => lorentz_vector(
-                    &particles
-                        .as_ref()
-                        .expect("selected particle array")
-                        .get_item(index)?,
-                ),
+                Some(index) => particles
+                    .as_ref()
+                    .expect("selected particle array")
+                    .vector(index),
                 None => Ok(beam.expect("selected beam")),
             };
             result.map_err(|error| invalid(format!("slot {:?}: {error}", plan.names[slot])))
@@ -498,9 +591,12 @@ fn event_vectors(plan: &Plan, entry: &Entry<'_, '_>) -> PyResult<Vec<[f64; 4]>> 
         .collect()
 }
 
-fn read_event(plan: &Plan, entry: &Entry<'_, '_>) -> PyResult<Row> {
+fn read_event(plan: &Plan, entry: &Entry, source_entry: u64) -> PyResult<Option<Row>> {
+    let Some(selected) = plan.schema.resolve(entry)? else {
+        return Ok(None);
+    };
     let weight = if plan.has_weight {
-        entry.value(WEIGHT)?.extract::<f64>()?
+        entry.number(WEIGHT)?
     } else {
         1.0
     };
@@ -509,12 +605,13 @@ fn read_event(plan: &Plan, entry: &Entry<'_, '_>) -> PyResult<Row> {
             "{WEIGHT}: expected a finite value, found {weight}"
         )));
     }
-    Ok(Row {
-        run: entry.value(RUN)?.extract()?,
-        event: entry.value(EVENT)?.extract()?,
+    Ok(Some(Row {
+        source_entry,
+        run: entry.integer(RUN)?,
+        event: entry.integer(EVENT)?,
         weight,
-        p4s: event_vectors(plan, entry)?,
-    })
+        p4s: event_vectors(plan, entry, &selected)?,
+    }))
 }
 
 #[pymethods]
@@ -527,40 +624,34 @@ impl ThrownBatches {
         let Some(scan) = &mut self.scan else {
             return Ok(None);
         };
-        let start = self.entry;
-        let stop = start
-            .saturating_add(self.chunk_size as u64)
-            .min(self.plan.entries);
-        let mut rows = Vec::with_capacity((stop - start) as usize);
-        for entry in start..stop {
+        let mut rows = Vec::new();
+        // An entire input chunk can fail the decay selection. Only EOF ends a stream.
+        while self.entry < self.plan.entries && rows.len() < self.chunk_size {
+            let entry = self.entry;
+            self.entry += 1;
             match scan
                 .entry(py, entry)
-                .and_then(|value| read_event(&self.plan, &value))
+                .and_then(|value| read_event(&self.plan, &value, entry))
             {
-                Ok(row) => rows.push(row),
+                Ok(Some(row)) => rows.push(row),
+                Ok(None) => (),
                 Err(error) => {
                     self.scan = None;
                     return Err(self.plan.context(entry, error));
                 }
             }
         }
-        self.entry = stop;
-        if stop == self.plan.entries {
+        if self.entry == self.plan.entries {
             self.scan = None;
         }
         if rows.is_empty() {
             return Ok(None);
         }
-        batch(py, &self.plan, start, &rows).map(Some)
+        batch(py, &self.plan, &rows).map(Some)
     }
 }
 
-fn batch<'py>(
-    py: Python<'py>,
-    plan: &Plan,
-    start: u64,
-    rows: &[Row],
-) -> PyResult<Bound<'py, PyDict>> {
+fn batch<'py>(py: Python<'py>, plan: &Plan, rows: &[Row]) -> PyResult<Bound<'py, PyDict>> {
     let p4s = PyDict::new(py);
     for (slot, name) in plan.names.iter().enumerate() {
         let values = rows.iter().flat_map(|row| row.p4s[slot]).collect();
@@ -585,7 +676,8 @@ fn batch<'py>(
     )?;
     columns.set_item(
         "source_entry",
-        (start..start + rows.len() as u64)
+        rows.iter()
+            .map(|row| row.source_entry)
             .collect::<Vec<_>>()
             .into_pyarray(py),
     )?;

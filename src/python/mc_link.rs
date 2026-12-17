@@ -8,8 +8,8 @@ use pyo3::prelude::*;
 use super::{
     analysis_tree::{AnalysisTreeSchema, analysis_tree_dataset},
     io::io::DatasetResult,
-    root_tree::{Entry, RootTree, TreeScan, invalid, lorentz_vector},
-    thrown_tree::{COUNT, PARTICLE_P4, PID, ThrownTreeSchema, read_thrown_tree},
+    root_tree::{Entry, RootTree, TreeScan, invalid},
+    thrown_tree::{COUNT, PARENT, PARTICLE_P4, PID, ThrownTreeSchema, read_thrown_tree},
 };
 
 const RUN: &str = "RunNumber";
@@ -45,6 +45,8 @@ impl MCMatch {
 }
 
 /// Read an accepted and a thrown dataset with a shared generated source-entry identity.
+/// Both matching policies resolve parents against the complete input before
+/// applying an exclusive thrown reaction to both datasets.
 /// The accepted dataset's `generated_source_entry` refers to `source_entry` in the thrown dataset.
 #[pyfunction]
 #[pyo3(signature = (*, accepted, thrown, accepted_schema, thrown_schema, match_by = None, accepted_tree = None, thrown_tree = None))]
@@ -60,12 +62,23 @@ pub(crate) fn read_linked_mc(
     thrown_tree: Option<&str>,
 ) -> PyResult<(DatasetResult, DatasetResult)> {
     let method = match_by.map_or(MatchMethod::EventNumber, |policy| policy.0);
-    let mut accepted = Input::open(py, accepted, accepted_tree, method)?;
-    let mut thrown = Input::open(py, thrown, thrown_tree, method)?;
+    let mut accepted = Input::open(accepted, accepted_tree, method, None)?;
+    let mut thrown = Input::open(
+        thrown,
+        thrown_tree,
+        method,
+        thrown_schema.exclusive.then_some(thrown_schema),
+    )?;
     let links = match method {
         MatchMethod::EventNumber => match_event_numbers(py, &mut accepted, &mut thrown)?,
         MatchMethod::TruthKinematics => match_truth(py, &mut accepted, &mut thrown)?,
     };
+    // Never remove candidates from the identity match. In particular, an
+    // ambiguous or missing parent is still an error for a rejected decay.
+    let links = links
+        .into_iter()
+        .map(|parent| (thrown.decay.is_none() || thrown.keep[parent as usize]).then_some(parent))
+        .collect();
     let accepted_dataset = analysis_tree_dataset(
         py,
         accepted.path,
@@ -78,27 +91,34 @@ pub(crate) fn read_linked_mc(
     Ok((accepted_dataset, thrown_dataset))
 }
 
-struct Input {
+struct Input<'a> {
+    decay: Option<&'a ThrownTreeSchema>,
+    keep: Vec<bool>,
     path: PathBuf,
     tree: String,
     entries: u64,
     scan: TreeScan,
 }
 
-impl Input {
+impl<'a> Input<'a> {
     fn open(
-        py: Python<'_>,
         path: PathBuf,
         tree: Option<&str>,
         method: MatchMethod,
+        decay: Option<&'a ThrownTreeSchema>,
     ) -> PyResult<Self> {
         let path = std::fs::canonicalize(&path)
             .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
-        let root = RootTree::open(py, &path, tree, false)?;
-        let available = root.branches(py)?;
+        let root = RootTree::open(&path, tree, false)?;
+        let available = root.branches();
         let mut required = vec![RUN, EVENT];
         if matches!(method, MatchMethod::TruthKinematics) {
             required.extend([COUNT, PID, PARTICLE_P4]);
+        } else if decay.is_some() {
+            required.extend([COUNT, PID]);
+        }
+        if decay.is_some() {
+            required.push(PARENT);
         }
         for branch in &required {
             if !available.contains(*branch) {
@@ -110,6 +130,8 @@ impl Input {
             }
         }
         Ok(Self {
+            decay,
+            keep: Vec::new(),
             path,
             tree: root.name.clone(),
             entries: root.entries,
@@ -129,23 +151,30 @@ impl Input {
         &mut self,
         py: Python<'_>,
         index: u64,
-        read: impl FnOnce(&Entry<'_, '_>) -> PyResult<T>,
+        read: impl FnOnce(&Entry) -> PyResult<T>,
     ) -> PyResult<T> {
         self.scan
             .entry(py, index)
-            .and_then(|entry| read(&entry))
+            .and_then(|entry| {
+                if let Some(schema) = self.decay {
+                    // Both matchers visit generated entries in source order.
+                    debug_assert_eq!(index as usize, self.keep.len());
+                    self.keep.push(schema.resolve(entry)?.is_some());
+                }
+                read(entry)
+            })
             .map_err(|error| self.context(index, error))
     }
 }
 
-fn event_id(entry: &Entry<'_, '_>) -> PyResult<EventId> {
-    Ok((entry.value(RUN)?.extract()?, entry.value(EVENT)?.extract()?))
+fn event_id(entry: &Entry) -> PyResult<EventId> {
+    Ok((entry.integer(RUN)?, entry.integer(EVENT)?))
 }
 
 fn match_event_numbers(
     py: Python<'_>,
-    accepted: &mut Input,
-    thrown: &mut Input,
+    accepted: &mut Input<'_>,
+    thrown: &mut Input<'_>,
 ) -> PyResult<Vec<u64>> {
     let mut generated = HashMap::new();
     for index in 0..thrown.entries {
@@ -180,19 +209,19 @@ struct Product {
     p4: [f64; 4],
 }
 
-fn truth_event(entry: &Entry<'_, '_>) -> PyResult<(EventId, Vec<Product>)> {
+fn truth_event(entry: &Entry) -> PyResult<(EventId, Vec<Product>)> {
     let id = event_id(entry)?;
-    let count = entry.value(COUNT)?.extract::<usize>()?;
+    let count = entry.integer::<usize>(COUNT)?;
     if count == 0 {
         return Err(invalid("no thrown products for kinematic matching"));
     }
     let pids = entry
         .array(PID, count, "thrown particles")?
-        .extract::<Vec<i32>>()?;
+        .integers::<i32>()?;
     let p4s = entry.array(PARTICLE_P4, count, "thrown particles")?;
     let mut products = Vec::with_capacity(count);
     for (index, pid) in pids.into_iter().enumerate() {
-        let p4 = lorentz_vector(&p4s.get_item(index)?)?;
+        let p4 = p4s.vector(index)?;
         if !p4.iter().all(|component| component.is_finite()) {
             return Err(invalid(format!(
                 "{PARTICLE_P4}: product {index} has a nonfinite component"
@@ -204,7 +233,11 @@ fn truth_event(entry: &Entry<'_, '_>) -> PyResult<(EventId, Vec<Product>)> {
     Ok((id, products))
 }
 
-fn match_truth(py: Python<'_>, accepted: &mut Input, thrown: &mut Input) -> PyResult<Vec<u64>> {
+fn match_truth(
+    py: Python<'_>,
+    accepted: &mut Input<'_>,
+    thrown: &mut Input<'_>,
+) -> PyResult<Vec<u64>> {
     let mut generated: HashMap<EventId, Vec<(u64, Vec<Product>)>> = HashMap::new();
     for index in 0..thrown.entries {
         let (id, products) = thrown.read(py, index, truth_event)?;

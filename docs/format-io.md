@@ -28,25 +28,16 @@ data.write_to(gluex.io.pawian_sink("copy.dat", weights=True))
 
 FSRoot and AmpTools use ROOT trees named `nt` and `kin` by default. AmpTools momentum and weight branches must be `Float_t`. Both readers infer particle counts from the file.
 
-### Reading FSRoot and AmpTools files written by ROOT 6.40
+### ROOT compatibility
 
-Install the optional Python dependencies once to read files with
-`TStreamerInfo` version 10.
+Rust and Python use froot for all ROOT input and output. No extra Python
+packages are required for ROOT files. The test suite includes FSRoot and
+AmpTools trees from ROOT 6.40 with `TStreamerInfo` version 10.
 
-```sh
-uv add "gluex-rs[root-io]"
-```
-
-Keep using `read_fsroot()`, `read_amptools()`, or their reusable formats.
-When uproot and Awkward are available, gluex-rs uses uproot to inspect
-each file and stream its events. This also applies to `laddu.io.convert()`.
-Neither CERN ROOT nor PyROOT is required. An invalid tree raises an error
-without retrying the read with another backend.
-
-The Rust readers and Python installations without the extra use oxyroot
-0.1.25, which supports `TStreamerInfo` through version 9. If a Python read
-fails with `VersionTooHigh` for `TStreamerInfo`, install the extra above
-and restart your Python session.
+Starting with froot 0.1.1, the reader accepts both terminal offsets found
+in counted-array baskets. The last slot can be zero or the end of the
+basket data (`fLast`). This includes older AmpTools files written by the
+Python writer. Other terminal offsets are rejected.
 
 ### Batches and output files
 
@@ -179,7 +170,7 @@ format, use `gluex.io.amptools_format(input_weight_branch="sWeight")`.
 This setting only affects reads. The writer always stores the selected
 signed weights in `Weight`.
 
-Install `gluex-rs[root-io]` for writing. The writer recognizes consecutive
+The writer recognizes consecutive
 `final_1`, `final_2`, … columns in numeric order or a single named particle.
 If several custom columns are present, specify which ones to include in
 reaction order. This avoids accidentally writing reconstructed parents.
@@ -208,7 +199,7 @@ By default, the reader and writer treat all beam components as physical momentum
 
 ## GlueX Analysis Trees
 
-Install `gluex-rs[root-io]` to enable the uproot-backed reader. The reader works without CERN ROOT or PyROOT. If you have the ReactionFilter config, build a schema from the reaction and the inspected tree. The dataset and `reaction.to_laddu()` use the same particle names. [ReactionFilter guide](channels.md)
+If you have the ReactionFilter config, build a schema from the reaction and the inspected tree. The dataset and `reaction.to_laddu()` use the same particle names. [ReactionFilter guide](channels.md)
 
 ```python
 import gluex
@@ -355,7 +346,7 @@ momentum.
 
 ## GlueX Thrown Trees
 
-With `gluex-rs[root-io]` installed, use the same ReactionFilter reaction to select generated four-vectors.
+Use the same ReactionFilter reaction to select generated four-vectors.
 
 ```python
 schema = gluex.io.ThrownTreeSchema(reaction=reaction)
@@ -363,6 +354,24 @@ generated = gluex.io.read_thrown_tree("thrown.root", schema=schema)
 ```
 
 The factory selects the stored beam and the reaction's known products, including stored decay parents and particles marked as missing in the Analysis Tree. It skips the stationary target and the unspecified inclusive system `m0`. Direct production products require no stored parent. Daughters require the corresponding parent slot, even when the tree lists the daughter first. Use an explicit schema when the generator or tree writer omits an intermediate particle in the reaction.
+
+### Select one decay in a mixed sample
+
+`exclusive=True` requires the complete stored reaction, including each parent's direct daughters. For example, the default decay of each short-lived neutral kaon in this reaction is π⁺π⁻.
+
+```python
+reaction = gluex.channels.Reaction("1_14__16_16_14")
+thrown_schema = gluex.io.ThrownTreeSchema(
+    reaction=reaction,
+    exclusive=True,
+    project=["beam", "k_short_1", "k_short_2", "proton"],
+)
+generated = gluex.io.read_thrown_tree("thrown.root", schema=thrown_schema)
+```
+
+Here both kaons must have their own charged pair. A neutral decay, wrong parent, missing particle or extra particle excludes the entire event. Bad array lengths and invalid parent indices remain errors. Exclusive selection requires a fully specified reaction without an inclusive `m0` slot. The default remains strict projection, which reports missing or ambiguous matches.
+
+`project` chooses the four-vectors to return in order. The reader still checks the complete topology. Omit it for all slots or use `project=[]` to read just the identifiers and weights. The original zero-based `source_entry` can have gaps after filtering.
 
 For an explicit schema, `p4.beam()` selects the stored beam four-vector and `p4.particle()` selects a species using `gluex.Particle`.
 
@@ -412,7 +421,7 @@ accepted, thrown = gluex.io.read_linked_mc(
 )
 ```
 
-Each accepted combination has a `uint64` column named `generated_source_entry`. Its value is the matching row's `source_entry` in the selected Thrown Tree. Multiple combinations from the same accepted entry share that value. Both datasets retain their own `source_entry`, and the thrown dataset contains every generated event.
+Each accepted combination has a `uint64` column named `generated_source_entry`. Its value is the matching row's `source_entry` in the selected Thrown Tree. Multiple combinations from the same accepted entry share that value. Both datasets retain their own `source_entry`. By default every generated event is returned. With an exclusive thrown schema, the reader first resolves links against the full generated tree. It then drops every accepted combination linked to a rejected entry, even if another generated event shares the same event number. Generated events with no accepted combinations remain available when they satisfy the reaction.
 
 If a production merged subfiles with overlapping event numbers, pass `match_by=gluex.io.MCMatch.by_truth_kinematics()`. That compares the stored thrown products among candidates with the same run and event numbers. It matches four-vectors by PDG ID and allows identical particles to appear in different orders. Per component, the tolerance is `1e-5` GeV plus `1e-6` times the magnitude of the generated component. Matching uses the embedded truth independently of the four-vectors you choose for output.
 
@@ -420,7 +429,7 @@ Matching runs before either dataset is returned and raises an error if an accept
 
 ## Distributed I/O with MPI
 
-Install an MPI implementation and its development headers, then add the optional laddu MPI backend to the same Python environment as gluex-rs. The [package metadata](../pyproject.toml) lists the supported laddu versions. [laddu MPI installation](https://github.com/denehoffman/laddu/blob/v0.35.0/docs/installation.md#mpi-installation)
+Install an MPI implementation and its development headers, then add the optional laddu MPI backend to the same Python environment as gluex-rs. The [package metadata](../pyproject.toml) lists the supported laddu versions. [laddu MPI installation](https://github.com/denehoffman/laddu/blob/v0.35.2/docs/installation.md#mpi-installation)
 
 ```sh
 uv add "laddu[mpi]"

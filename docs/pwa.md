@@ -28,7 +28,7 @@ builder requires even `l`, so exchanging the daughter slots leaves the
 intensity invariant. A channel constructed from a ReactionFilter reaction
 already carries the particle metadata. Supply identifiable pseudoscalar
 metadata on daughter edges when constructing a laddu channel directly. Use
-laddu's selection rules to choose candidate waves. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/v0.35.0/docs/tutorials/quantum-rules.md)
+laddu's selection rules to choose candidate waves. [laddu quantum rules](https://github.com/denehoffman/laddu/blob/v0.35.2/docs/tutorials/quantum-rules.md)
 
 The default helicity frame uses the direction opposite the recoil in the
 pair rest frame. Pass `frame=gluex.pwa.Frame.GOTTFRIED_JACKSON` to use the
@@ -118,7 +118,7 @@ The overlap counts once. The list `[d2.label, f.name]` gives the same
 union. Use `&` for the intersection. Each reflectivity retains the
 interference of its selected contributions. The string form
 `model.projection([d2.label])` also selects the complete wave.
-[laddu projection tutorial](https://github.com/denehoffman/laddu/blob/v0.35.0/docs/tutorials/tag-projections.md)
+[laddu projection tutorial](https://github.com/denehoffman/laddu/blob/v0.35.2/docs/tutorials/tag-projections.md)
 
 ### Project a signal with an untagged background
 
