@@ -29,7 +29,13 @@ build_condition = publish_condition | (context.github.event_name == 'workflow_di
 wheel_platforms = tuple(
     replace(
         platform,
-        targets=tuple(target for target in platform.targets if target.target != 's390x'),
+        targets=tuple(
+            replace(target, runner='ubuntu-24.04-arm')
+            if platform.key == 'linux' and target.target == 'aarch64'
+            else target
+            for target in platform.targets
+            if target.target != 's390x'
+        ),
     )
     for platform in DEFAULT_MATURIN_PLATFORMS
 )
@@ -43,9 +49,17 @@ build_jobs = MaturinBuildSuite(
     args=('--release', '--out', 'dist', '--generate-stubs'),
     manifest_path='Cargo.toml',
     platforms=wheel_platforms,
-    # GCC 4.8.5 in manylinux2014-cross:aarch64 omits the Armv8 macro required by ring.
+    # The armv7 and ppc64le manylinux2014 cross images have GCC 4.8.
+    # Compile C dependencies such as libdeflate with the bundled Clang
+    # against the same sysroot, keeping the original glibc baseline.
     maturin_options=lambda platform: (
-        {'env': {'CFLAGS_aarch64_unknown_linux_gnu': '-D__ARM_ARCH=8'}}
+        {
+            'before_script_linux': (
+                'if [[ -n "${TARGET_SYSROOT:-}" ]]; then\n'
+                '    export "CC_${CARGO_BUILD_TARGET//-/_}=clang --target=$CARGO_BUILD_TARGET --sysroot=$TARGET_SYSROOT"\n'
+                'fi'
+            )
+        }
         if platform.compatibility == '2014'
         else {}
     ),
@@ -72,7 +86,7 @@ release_workflow = Workflow(
                     'uv venv',
                     '. .venv/bin/activate',
                     'echo PATH=$PATH >> $GITHUB_ENV',
-                    'uvx maturin develop --uv --generate-stubs --extras root-io,plots,tests',
+                    'uvx maturin develop --uv --generate-stubs --extras plots,tests',
                 ),
                 script('uvx ruff@0.17.6 check .yamloom.py python src/python'),
                 script('uvx ty@1.2.0 check python/tests'),

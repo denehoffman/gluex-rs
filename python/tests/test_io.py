@@ -4,12 +4,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-import awkward as ak
 import gluex
 import laddu
 import numpy as np
 import pytest
-import uproot
+
+from .root_fixture import write_tree
 
 # ROOT 6.30 fixture with NumFinalState-indexed Float_t leaves, verified with AmpTools ROOTDataReader.
 AMPTOOLS_NATIVE = Path(__file__).resolve().parents[2] / "tests/fixtures/amptools_native_float_arrays.root"
@@ -181,14 +181,9 @@ def test_fsroot_dataset_round_trip(tmp_path, particles):
     )
     assert isinstance(result, laddu.io.WriteResult)
     assert result.events == 1
-    with uproot.open(path, handler=uproot.MemmapSource) as file:
-        tree = file["nt"]
-        suffixes = ["PB", *(f"P{index}" for index in range(1, particles + 1))]
-        expected_branches = {
-            f"kin_{component}{suffix}" for component in ("En", "Px", "Py", "Pz") for suffix in suffixes
-        }
-        expected_branches.add("evt_weight")
-        assert set(tree.keys()) == expected_branches
+    suffixes = ["PB", *(f"P{index}" for index in range(1, particles + 1))]
+    expected = {f"kin_{component}{suffix}" for component in ("En", "Px", "Py", "Pz") for suffix in suffixes}
+    assert set(gluex.io.inspect_tree(path).branches) == expected | {"evt_weight"}
     data = gluex.io.read_fsroot(
         path, final_state_names=names,
         prefix="kin_", weight_branch="evt_weight",
@@ -198,10 +193,7 @@ def test_fsroot_dataset_round_trip(tmp_path, particles):
 
 
 def _fsroot_tree(path, columns):
-    with uproot.recreate(path) as file:
-        tree = file.mktree("nt", {key: values.dtype for key, values in columns.items()})
-        if len(next(iter(columns.values()))):
-            tree.extend(columns)
+    write_tree(path, "nt", columns)
 
 
 def _fsroot_vectors(*slots, prefix="", dtype=np.float64):
@@ -231,9 +223,9 @@ def test_fsroot_float_and_double_branches(tmp_path, momentum, weight):
         np.testing.assert_array_equal(batch.p4s["final_1"][:, 1], values["PxP1"])
         np.testing.assert_array_equal(batch.p4s["final_2"][:, 0], values["EnP2"])
     assert laddu.io.convert(path, output, reader=fmt, writer=fmt, chunk_size=1).events == 2
-    with uproot.open(output, handler=uproot.MemmapSource) as file:
-        assert set(file["nt"].typenames().values()) == {"double"}
-        np.testing.assert_array_equal(file["nt"]["sWeight"].array(library="np"), values["sWeight"])
+    np.testing.assert_array_equal(fmt.read(output).weights(), values["sWeight"])
+    with fmt.read(output).batches() as batches:
+        np.testing.assert_array_equal(next(iter(batches)).p4s["final_1"][:, 1], values["PxP1"])
 
 
 def test_fsroot_inference_uses_only_numbered_slots_with_selected_prefix(tmp_path):
@@ -307,10 +299,12 @@ def test_fsroot_infers_output_order_and_rejects_ambiguous_columns(tmp_path):
     )}
     data = laddu.Dataset.from_arrays(p4s=p4s, scalars={})
     data.write_to(gluex.io.fsroot_sink(path))
-    with uproot.open(path, handler=uproot.MemmapSource) as file:
-        assert file["nt"]["EnP1"].array(library="np").tolist() == [3.0]
-        assert file["nt"]["EnP2"].array(library="np").tolist() == [1.0]
-        assert file["nt"]["weight"].array(library="np").tolist() == [1.0]
+    with gluex.io.read_fsroot(path).batches() as batches:
+        batch = next(iter(batches))
+        assert batch.p4s["final_1"][:, 0].tolist() == [3.0]
+        assert batch.p4s["final_2"][:, 0].tolist() == [1.0]
+        assert batch.weights is not None
+        assert batch.weights.tolist() == [1.0]
     before = path.read_bytes()
     with pytest.raises(RuntimeError, match="final_state_names"):
         gluex.io.write_fsroot(sample_dataset(), path)
@@ -341,12 +335,9 @@ def test_fsroot_checks_only_selected_branch_lengths():
         gluex.io.read_fsroot(ROOT_640, weight_branch="shortWeight")
 
 
-def test_root_readers_without_optional_dependencies(tmp_path):
-    # The extension caches its optional imports, so exercise a fresh Python interpreter.
+def test_native_root_conversion_in_fresh_interpreter(tmp_path):
     code = """
 import sys
-sys.modules["uproot"] = None
-sys.modules["awkward"] = None
 import gluex
 
 amp = gluex.io.read_amptools(sys.argv[1], cache="streaming")
@@ -387,21 +378,12 @@ def _amp_tree(path, counts=(2, 2), **weights):
     """Write a native counted array with configurable input weight branches."""
     beam = [f"{name}_Beam" for name in ("E", "Px", "Py", "Pz")]
     final = [f"{name}_FinalState" for name in ("E", "Px", "Py", "Pz")]
-    types = {
-        **dict.fromkeys(beam, "float32"),
-        **{name: values.dtype for name, values in weights.items()},
-        "final_state": "var * {" + ", ".join(f"{name}: float32" for name in final) + "}",
-    }
-    values = ak.Array([list(range(1, count + 1)) for count in counts])
-    with uproot.recreate(path) as f:
-        tree = f.mktree(
-            "kin", types, counter_name=lambda _: "NumFinalState", field_name=lambda _, field: field,
-        )
-        tree.extend({
-            **dict.fromkeys(beam, np.ones(len(counts), dtype=np.float32)),
-            **weights,
-            "final_state": ak.zip(dict.fromkeys(final, values)),
-        })
+    values = [np.arange(1, count + 1, dtype=np.float32) for count in counts]
+    write_tree(
+        path, "kin",
+        {**dict.fromkeys(beam, np.ones(len(counts), dtype=np.float32)), **weights},
+        {"NumFinalState": dict.fromkeys(final, values)},
+    )
 
 
 def test_amptools_inference_is_per_file_and_checks_later_batches(tmp_path):
@@ -441,11 +423,7 @@ def test_amptools_custom_input_weights_are_written_as_weight(tmp_path, standard)
     np.testing.assert_array_equal(selected.weights(), signed)
     fmt = gluex.io.amptools_format(input_weight_branch="sWeight")
     assert laddu.io.convert(path, output, reader=fmt, writer=fmt, chunk_size=1).events == 2
-    with uproot.open(output, handler=uproot.MemmapSource) as file:
-        tree = file["kin"]
-        assert "sWeight" not in tree
-        assert tree["Weight"].typename == "float"
-        np.testing.assert_array_equal(tree["Weight"].array(library="np"), signed)
+    assert "sWeight" not in gluex.io.inspect_tree(output).branches
     np.testing.assert_array_equal(gluex.io.read_amptools(output).weights(), signed)
 
 
@@ -483,8 +461,9 @@ def test_amptools_writer_requires_a_clear_order_and_uses_numeric_slots(tmp_path)
     )}
     data = laddu.Dataset.from_arrays(p4s=p4s, scalars={})
     gluex.io.write_amptools(data, path)
-    with uproot.open(path, handler=uproot.MemmapSource) as file:
-        assert file["kin"]["E_FinalState"].array(library="ak").to_list() == [[3.0, 1.0]]
+    with gluex.io.read_amptools(path).batches() as batches:
+        batch = next(iter(batches))
+        assert [batch.p4s[name][0, 0] for name in ("final_1", "final_2")] == [3.0, 1.0]
     p4s["parent"] = p4s["final_1"] + p4s["final_2"]
     ambiguous = laddu.Dataset.from_arrays(p4s=p4s, scalars={})
     previous = path.read_bytes()
@@ -524,28 +503,12 @@ def test_amptools_writer_native_layout_and_order(tmp_path):
     assert result.paths == [path]
     assert result.events == 2
 
-    with uproot.open(path, handler=uproot.MemmapSource) as root_file:
-        tree = root_file["kin"]
-        components = ("E", "Px", "Py", "Pz")
-        assert tree.classname == "TTree"
-        assert set(tree.keys()) == {
-            "NumFinalState", "Weight",
-            *(f"{component}_{part}" for component in components for part in ("Beam", "FinalState")),
-        }
-        for name in ["Weight", *(f"{component}_Beam" for component in components)]:
-            assert tree[name].member("fLeaves")[0].classname == "TLeafF"
-        count = tree["NumFinalState"]
-        assert count.member("fLeaves")[0].classname == "TLeafI"
-        assert count.num_baskets == 2
-        np.testing.assert_array_equal(count.array(library="np"), [2, 2])
-        for index, component in enumerate(components):
-            leaf = tree[f"{component}_FinalState"].member("fLeaves")[0]
-            assert leaf.classname == "TLeafF"
-            assert leaf.member("fLeafCount") is count.member("fLeaves")[0]
-            np.testing.assert_array_equal(
-                tree[f"{component}_FinalState"].array(library="ak").to_list(),
-                np.column_stack((meson[:, index], proton[:, index])),
-            )
+    tree = gluex.io.inspect_tree(path)
+    assert tree.name == "kin"
+    assert set(tree.branches) == {
+        "NumFinalState", "Weight",
+        *(f"{component}_{part}" for component in ("E", "Px", "Py", "Pz") for part in ("Beam", "FinalState")),
+    }
 
     restored = gluex.io.read_amptools(path, cache="streaming")
     with restored.batches(chunk_size=2) as batches:
@@ -580,10 +543,10 @@ def test_amptools_conversion_preserves_polarization(tmp_path):
     assert amp.write(data, source, chunk_size=1).events == 2
     result = laddu.io.convert(source, path, reader=amp, writer=amp, chunk_size=1)
     assert result.events == 2
-    with uproot.open(path, handler=uproot.MemmapSource) as root_file:
-        tree = root_file["custom_kin"]
-        np.testing.assert_allclose(tree["Px_Beam"].array(library="np"), [np.cos(0.1), 0.4 / np.sqrt(2)], rtol=5e-7)
-        np.testing.assert_allclose(tree["Py_Beam"].array(library="np"), [np.sin(0.1), 0.4 / np.sqrt(2)], rtol=5e-7)
+    with gluex.io.read_amptools(path, tree="custom_kin").batches() as batches:
+        stored = next(iter(batches)).p4s["beam"]
+        np.testing.assert_allclose(stored[:, 1], [np.cos(0.1), 0.4 / np.sqrt(2)], rtol=5e-7)
+        np.testing.assert_allclose(stored[:, 2], [np.sin(0.1), 0.4 / np.sqrt(2)], rtol=5e-7)
 
     with amp.read(path, cache="streaming").batches(chunk_size=2) as batches:
         batch = next(iter(batches))
@@ -599,8 +562,7 @@ def test_amptools_writer_creates_empty_tree(tmp_path):
     data = laddu.Dataset.from_arrays(p4s={"beam": empty, "final_1": empty}, scalars={})
     amp = gluex.io.amptools_format()
     assert amp.write(data, path).events == 0
-    with uproot.open(path, handler=uproot.MemmapSource) as root_file:
-        assert root_file["kin"].num_entries == 0
+    assert gluex.io.inspect_tree(path).entries == 0
     with pytest.raises(laddu.LadduError, match=r"empty tree.*final_state_names"):
         amp.read(path)
     assert len(gluex.io.read_amptools(path, final_state_names=["recoil"])) == 0
@@ -610,18 +572,11 @@ def test_amptools_reader_rejects_array_length_that_disagrees_with_count(tmp_path
     path = tmp_path / "mismatched.root"
     beam = ("E_Beam", "Px_Beam", "Py_Beam", "Pz_Beam")
     final_state = ("E_FinalState", "Px_FinalState", "Py_FinalState", "Pz_FinalState")
-    types = {
-        **dict.fromkeys(beam, "float32"),
-        **dict.fromkeys(final_state, "var * float32"),
-        "NumFinalState": "int32",
-    }
-    with uproot.recreate(path) as root_file:
-        tree = root_file.mktree("kin", types)
-        tree.extend({
-            **dict.fromkeys(beam, np.array([1.0, 2.0], dtype=np.float32)),
-            **dict.fromkeys(final_state, ak.Array([[1.0], [2.0, 3.0]])),
-            "NumFinalState": np.array([1, 1], dtype=np.int32),
-        })
+    write_tree(
+        path, "kin",
+        {**dict.fromkeys(beam, np.array([1.0, 2.0], dtype=np.float32)), "NumFinalState": np.array([1, 1], dtype=np.int32)},
+        {"Other": {name: [np.ones(1, dtype=np.float32), np.ones(2, dtype=np.float32)] for name in final_state}},
+    )
     data = gluex.io.read_amptools(path, cache="streaming")
     with data.batches(chunk_size=1) as batches:
         assert len(next(iter(batches))) == 1

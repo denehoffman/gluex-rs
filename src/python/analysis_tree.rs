@@ -13,22 +13,22 @@ use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use super::{
     channels::channels::PyReaction,
     io::io::DatasetResult,
-    root_tree::{Entry, RootTree, TreeScan, invalid, lorentz_vector},
+    root_tree::{Array, Entry, RootTree, TreeScan, invalid},
     thrown_tree::has_thrown_kinematics,
 };
 use crate::channels::Reaction;
 
 const RUN: &str = "RunNumber";
 const EVENT: &str = "EventNumber";
-const COMBOS: &str = "NumCombos";
+pub(super) const COMBOS: &str = "NumCombos";
 const BEAM_INDEX: &str = "ComboBeam__BeamIndex";
 const BEAMS: &str = "NumBeam";
-const CHI2: &str = "ChiSq_KinFit";
-const NDF: &str = "NDF_KinFit";
+pub(super) const CHI2: &str = "ChiSq_KinFit";
+pub(super) const NDF: &str = "NDF_KinFit";
 const RF: &str = "RFTime_Measured";
 const BEAM_X4: &str = "Beam__X4_Measured";
 const BEAM_P4: &str = "Beam__P4_Measured";
-const FITTED_BEAM: &str = "ComboBeam__P4_KinFit";
+pub(super) const FITTED_BEAM: &str = "ComboBeam__P4_KinFit";
 const IDS: [(&str, &str); 5] = [
     ("run_number", "uint32"),
     ("event_number", "uint64"),
@@ -501,13 +501,13 @@ struct ReactionMetadata {
 }
 
 impl ReactionMetadata {
-    fn read(root: &RootTree, py: Python<'_>, context: &str) -> PyResult<Self> {
+    fn read(root: &RootTree, context: &str) -> PyResult<Self> {
         Ok(Self {
             names: root
-                .user_info_string_map(py, "PositionToNameMap")
+                .user_info_string_map("PositionToNameMap")
                 .map_err(|error| invalid(format!("{context}: {error}")))?,
             pids: root
-                .user_info_string_map(py, "PositionToPIDMap")
+                .user_info_string_map("PositionToPIDMap")
                 .map_err(|error| invalid(format!("{context}: {error}")))?,
         })
     }
@@ -615,24 +615,16 @@ fn standard_fields(
 /// Inspect the selected TTree and discover its particle slots and branches.
 #[pyfunction]
 #[pyo3(signature = (path, *, tree = None))]
-pub(crate) fn inspect_tree(
-    py: Python<'_>,
-    path: PathBuf,
-    tree: Option<&str>,
-) -> PyResult<AnalysisTreeInspection> {
-    let root = RootTree::open(py, &path, tree, true)?;
-    let branches = root.branches(py)?;
+pub(crate) fn inspect_tree(path: PathBuf, tree: Option<&str>) -> PyResult<AnalysisTreeInspection> {
+    let root = RootTree::open(&path, tree, true)?;
+    let branches = root.branches();
     let context = format!("{} ({})", path.display(), root.name);
-    let reaction_metadata = ReactionMetadata::read(&root, py, &context)?;
+    let reaction_metadata = ReactionMetadata::read(&root, &context)?;
     let mut names = BTreeSet::new();
     if let Some(positions) = &reaction_metadata.names {
         names.extend(positions.values().cloned());
     }
-    if let Some(list) = root.user_info(py, "ParticleNameList")? {
-        for item in list.try_iter()? {
-            names.insert(item?.str()?.extract::<String>()?);
-        }
-    }
+    names.extend(root.particle_names()?);
     for branch in &branches {
         if let Some((slot, suffix)) = branch.split_once("__")
             && !matches!(slot, "ChargedHypo" | "NeutralHypo" | "Beam")
@@ -656,7 +648,7 @@ pub(crate) fn inspect_tree(
         .map(|name| (name.clone(), inspect_particle(&branches, name)))
         .collect();
     let target_center_z = root
-        .target_center_z(py)
+        .target_center_z()
         .map_err(|error| invalid(format!("{} ({}): {error}", path.display(), root.name)))?;
     let available_standard_fields =
         standard_fields(&branches, target_center_z, &AnalysisTreeStandardField::ALL);
@@ -783,7 +775,7 @@ struct Plan {
     fields: Vec<AnalysisTreeStandardField>,
     need_beam_count: bool,
     target_z: Option<f64>,
-    generated_entries: Option<Vec<u64>>,
+    generated_entries: Option<Arc<[Option<u64>]>>,
     cuts: Option<AnalysisTreeCuts>,
 }
 
@@ -808,9 +800,9 @@ impl Plan {
 
     // Check the declared array dimensions before reading any combinations. An
     // event can have just as many combinations as charged or neutral hypotheses.
-    fn validate_counts(&self, py: Python<'_>, root: &RootTree) -> PyResult<()> {
+    fn validate_counts(&self, root: &RootTree) -> PyResult<()> {
         let check = |branch: &str, expected: &str, slot: &str| -> PyResult<()> {
-            if let Some(count) = root.count_branch(py, branch)?
+            if let Some(count) = root.count_branch(branch)
                 && count != expected
             {
                 return Err(invalid(format!(
@@ -897,7 +889,7 @@ pub(super) fn analysis_tree_dataset(
     path: PathBuf,
     schema: &AnalysisTreeSchema,
     tree: Option<&str>,
-    generated_entries: Option<Vec<u64>>,
+    generated_entries: Option<Arc<[Option<u64>]>>,
     cuts: Option<AnalysisTreeCuts>,
 ) -> PyResult<DatasetResult> {
     let path = std::fs::canonicalize(&path)
@@ -905,7 +897,7 @@ pub(super) fn analysis_tree_dataset(
     let read_target = schema
         .standard_fields
         .contains(&AnalysisTreeStandardField::TargetCenterZ);
-    let root = RootTree::open(py, &path, tree, read_target || schema.reaction.is_some())?;
+    let root = RootTree::open(&path, tree, read_target || schema.reaction.is_some())?;
     if let Some(entries) = &generated_entries {
         if entries.len() as u64 != root.entries {
             return Err(invalid(format!(
@@ -924,10 +916,10 @@ pub(super) fn analysis_tree_dataset(
             )));
         }
     }
-    let branches = root.branches(py)?;
+    let branches = root.branches();
     let p4s = if let Some(projection) = &schema.reaction {
         let context = format!("{} ({})", path.display(), root.name);
-        let metadata = ReactionMetadata::read(&root, py, &context)?;
+        let metadata = ReactionMetadata::read(&root, &context)?;
         projection.p4s(&metadata, &branches, &context)?
     } else {
         schema.p4s.clone()
@@ -945,7 +937,7 @@ pub(super) fn analysis_tree_dataset(
         }
     }
     let target_z = if read_target {
-        root.target_center_z(py)
+        root.target_center_z()
             .map_err(|error| invalid(format!("{} ({}): {error}", path.display(), root.name)))?
     } else {
         None
@@ -985,7 +977,7 @@ pub(super) fn analysis_tree_dataset(
         generated_entries,
         cuts,
     });
-    plan.validate_counts(py, &root)?;
+    plan.validate_counts(&root)?;
     drop(root);
     let options = PyDict::new(py);
     options.set_item("schema", plan.describe(py)?)?;
@@ -1007,7 +999,6 @@ impl BatchFactory {
     #[pyo3(signature = (*, chunk_size, rank, nranks))]
     fn __call__(
         &self,
-        py: Python<'_>,
         chunk_size: Option<usize>,
         rank: usize,
         nranks: usize,
@@ -1017,7 +1008,7 @@ impl BatchFactory {
                 "Analysis Trees currently use laddu's generic partitioning",
             ));
         }
-        let root = RootTree::open(py, &self.0.path, Some(&self.0.name), false)?;
+        let root = RootTree::open(&self.0.path, Some(&self.0.name), false)?;
         if root.entries != self.0.entries {
             return Err(invalid(format!(
                 "{} ({}) changed entry count after opening the dataset",
@@ -1027,7 +1018,11 @@ impl BatchFactory {
         }
         Ok(AnalysisBatches {
             plan: Arc::clone(&self.0),
-            scan: Some(TreeScan::new(root, self.0.selected_branches()).with_cuts(self.0.cuts)),
+            scan: Some(
+                TreeScan::new(root, self.0.selected_branches())
+                    .with_links(self.0.generated_entries.clone())
+                    .with_cuts(self.0.cuts),
+            ),
             entry: 0,
             pending: Vec::new().into_iter(),
             chunk_size: chunk_size.unwrap_or(4096).max(1),
@@ -1055,8 +1050,8 @@ struct Row {
     ndf: u32,
 }
 
-fn shared_index(indices: &Bound<'_, PyAny>, combo: usize, limit: Option<usize>) -> PyResult<u32> {
-    let index: i64 = indices.get_item(combo)?.extract()?;
+fn shared_index(indices: &Array, combo: usize, limit: Option<usize>) -> PyResult<u32> {
+    let index: i64 = indices.integer(combo)?;
     let index = u32::try_from(index)
         .map_err(|_| invalid(format!("combination {combo}: invalid shared index {index}")))?;
     if let Some(limit) = limit
@@ -1069,9 +1064,9 @@ fn shared_index(indices: &Bound<'_, PyAny>, combo: usize, limit: Option<usize>) 
     Ok(index)
 }
 
-fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult<Vec<Row>> {
-    let n = entry.value(COMBOS)?.extract::<u32>()? as usize;
-    let combos = match entry.combos {
+fn read_entry(plan: &Plan, entry: &Entry, source_entry: u64) -> PyResult<Vec<Row>> {
+    let n = entry.integer::<u32>(COMBOS)? as usize;
+    let combos = match &entry.combos {
         Some(indices) => Either::Left(indices.iter().copied()),
         None => Either::Right(0..n),
     };
@@ -1081,13 +1076,13 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
     let beam_indices = entry.array(BEAM_INDEX, n, "combinations")?;
     let beams = plan
         .need_beam_count
-        .then(|| entry.value(BEAMS)?.extract::<usize>())
+        .then(|| entry.integer::<usize>(BEAMS))
         .transpose()?;
-    let run = entry.value(RUN)?.extract()?;
-    let event = entry.value(EVENT)?.extract()?;
+    let run = entry.integer(RUN)?;
+    let event = entry.integer(EVENT)?;
     let mut rows = Vec::with_capacity(combos.len());
     for combo in combos {
-        let beam = shared_index(&beam_indices, combo, beams)
+        let beam = shared_index(beam_indices, combo, beams)
             .map_err(|error| invalid(format!("{BEAM_INDEX}: {error}")))?;
         rows.push(Row {
             run,
@@ -1104,32 +1099,31 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
         let result = (|| {
             let (values, indices) = if let Some(index) = &field.index_branch {
                 (
-                    entry.value(&field.branch)?,
+                    entry.collection(&field.branch)?,
                     Some(entry.array(index, n, "combinations")?),
                 )
             } else {
                 (entry.array(&field.branch, n, "combinations")?, None)
             };
-            let len = values.len()?;
+            let len = values.len();
             for row in &mut rows {
                 let combo = row.combo as usize;
-                let index = match &indices {
+                let index = match indices {
                     Some(indices) => shared_index(indices, combo, Some(len))? as usize,
                     None => combo,
                 };
-                values
-                    .get_item(index)
-                    .and_then(|object| {
-                        match field.kind {
-                            ProjectionKind::Momentum => row.p4s.push(lorentz_vector(&object)?),
-                            ProjectionKind::Position => {
-                                row.scalars.extend(lorentz_vector(&object)?)
-                            }
-                            ProjectionKind::Scalar => row.scalars.push(object.extract()?),
-                        }
-                        Ok(())
-                    })
-                    .map_err(|error| invalid(format!("combination {combo}: {error}")))?;
+                let context = |e: PyErr| invalid(format!("combination {combo}: {e}"));
+                match field.kind {
+                    ProjectionKind::Momentum => {
+                        row.p4s.push(values.vector(index).map_err(context)?)
+                    }
+                    ProjectionKind::Position => {
+                        row.scalars.extend(values.vector(index).map_err(context)?)
+                    }
+                    ProjectionKind::Scalar => {
+                        row.scalars.push(values.number(index).map_err(context)?)
+                    }
+                }
             }
             Ok::<_, PyErr>(())
         })();
@@ -1150,22 +1144,21 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
                 let name = if *field == FitChi2 { CHI2 } else { RF };
                 let values = entry.array(name, n, "combinations")?;
                 for row in &mut rows {
-                    row.scalars
-                        .push(values.get_item(row.combo as usize)?.extract()?);
+                    row.scalars.push(values.number(row.combo as usize)?);
                 }
             }
             FitNdf => {
                 let values = entry.array(NDF, n, "combinations")?;
                 for row in &mut rows {
-                    row.ndf = values.get_item(row.combo as usize)?.extract()?;
+                    row.ndf = values.integer(row.combo as usize)?;
                 }
             }
             BeamTime | BeamPosition => {
                 if beam_x4.is_none() {
-                    beam_x4 = Some(entry.value(BEAM_X4)?);
+                    beam_x4 = Some(entry.collection(BEAM_X4)?);
                 }
                 let branch = beam_x4.as_ref().expect("filled above");
-                let limit = branch.len()?;
+                let limit = branch.len();
                 for row in &mut rows {
                     if row.beam as usize >= limit {
                         return Err(invalid(format!(
@@ -1173,7 +1166,7 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
                             row.combo, row.beam
                         )));
                     }
-                    let vector = lorentz_vector(&branch.get_item(row.beam as usize)?)?;
+                    let vector = branch.vector(row.beam as usize)?;
                     if *field == BeamTime {
                         row.scalars.push(vector[0]);
                     } else {
@@ -1182,8 +1175,8 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
                 }
             }
             BeamEnergy => {
-                let branch = entry.value(BEAM_P4)?;
-                let limit = branch.len()?;
+                let branch = entry.collection(BEAM_P4)?;
+                let limit = branch.len();
                 for row in &mut rows {
                     if row.beam as usize >= limit {
                         return Err(invalid(format!(
@@ -1191,8 +1184,7 @@ fn read_entry(plan: &Plan, entry: &Entry<'_, '_>, source_entry: u64) -> PyResult
                             row.combo, row.beam
                         )));
                     }
-                    row.scalars
-                        .push(lorentz_vector(&branch.get_item(row.beam as usize)?)?[0]);
+                    row.scalars.push(branch.vector(row.beam as usize)?[0]);
                 }
             }
             TargetCenterZ => {
@@ -1224,9 +1216,13 @@ impl AnalysisBatches {
             let Some(scan) = &mut self.scan else {
                 break;
             };
+            if !scan.includes(self.entry) {
+                self.entry += 1;
+                continue;
+            }
             let next = scan
                 .entry(py, self.entry)
-                .and_then(|entry| read_entry(&self.plan, &entry, self.entry));
+                .and_then(|entry| read_entry(&self.plan, entry, self.entry));
             match next {
                 Ok(decoded) => {
                     self.entry += 1;
@@ -1315,7 +1311,7 @@ fn batch<'py>(py: Python<'py>, plan: &Plan, rows: &[Row]) -> PyResult<Bound<'py,
         columns.set_item(
             GENERATED_SOURCE_ENTRY,
             rows.iter()
-                .map(|row| entries[row.entry as usize])
+                .map(|row| entries[row.entry as usize].expect("only matched entries are read"))
                 .collect::<Vec<_>>()
                 .into_pyarray(py),
         )?;

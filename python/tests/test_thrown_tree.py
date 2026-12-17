@@ -6,7 +6,8 @@ import gluex
 import laddu
 import numpy as np
 import pytest
-import uproot
+
+from .root_fixture import write_tree
 
 FIXTURE = Path(__file__).resolve().parents[2] / 'tests' / 'fixtures' / 'thrown_tree' / 'thrown.root'
 
@@ -89,17 +90,50 @@ def test_thrown_schema_rejects_parent_cycles() -> None:
 
 def test_thrown_tree_defaults_to_unit_weights_for_an_identifiers_only_read(tmp_path: Path) -> None:
     path = tmp_path / 'unweighted.root'
-    with uproot.recreate(path) as file:
-        tree = file.mktree('Thrown_Tree', {'RunNumber': 'uint32', 'EventNumber': 'uint64', 'NumThrown': 'uint32'})
-        tree.extend(
-            {
-                'RunNumber': np.array([31057], dtype=np.uint32),
-                'EventNumber': np.array([20], dtype=np.uint64),
-                'NumThrown': np.array([0], dtype=np.uint32),
-            }
-        )
+    write_tree(
+        path,
+        'Thrown_Tree',
+        {
+            'RunNumber': np.array([31057], dtype=np.uint32),
+            'EventNumber': np.array([20], dtype=np.uint64),
+            'NumThrown': np.array([0], dtype=np.uint32),
+        },
+    )
     schema = gluex.io.ThrownTreeSchema(p4s={})
     dataset = gluex.io.read_thrown_tree(path, schema=schema)
     batch = next(iter(dataset.batches()))
     np.testing.assert_array_equal(batch.columns['event_number'], [20])
     np.testing.assert_array_equal(batch.weights, [1.0])
+
+
+def test_exclusive_projection_keeps_the_full_decay_requirement() -> None:
+    reaction = gluex.channels.Reaction('1_14__16_16_14')
+    schema = gluex.io.ThrownTreeSchema(reaction=reaction, exclusive=True, project=['k_short_2', 'k_short_1', 'beam'])
+    assert schema.exclusive
+    assert list(schema.p4s) == ['k_short_2', 'k_short_1', 'beam']
+    dataset = gluex.io.read_thrown_tree(FIXTURE, schema=schema)
+    batch = next(iter(dataset.batches()))
+    np.testing.assert_array_equal(batch.p4s['k_short_2'][:, 0], [8, 18])
+    np.testing.assert_array_equal(batch.p4s['k_short_1'][:, 0], [7, 17])
+    np.testing.assert_array_equal(batch.weights, [2.5, -0.5])
+    with pytest.raises(ValueError, match='requires a reaction'):
+        gluex.io.ThrownTreeSchema(p4s={}, exclusive=True)
+    with pytest.raises(ValueError, match='inclusive m0'):
+        gluex.io.ThrownTreeSchema(reaction=gluex.channels.Reaction('1_14__14_m0'), exclusive=True)
+    with pytest.raises(ValueError, match='unknown'):
+        gluex.io.ThrownTreeSchema(reaction=reaction, project=['unknown'])
+    with pytest.raises(ValueError, match='duplicate'):
+        gluex.io.ThrownTreeSchema(reaction=reaction, project=['beam', 'beam'])
+
+
+def test_exclusive_filter_still_reports_invalid_parent_indices(tmp_path: Path) -> None:
+    thrown = tmp_path / 'invalid.root'
+    write_tree(
+        thrown,
+        'Thrown_Tree',
+        {'RunNumber': np.array([31057], dtype=np.uint32), 'EventNumber': np.array([10], dtype=np.uint64)},
+        {'NumThrown': {'Thrown__PID': [[2212]], 'Thrown__ParentIndex': [[9]]}},
+    )
+    schema = gluex.io.ThrownTreeSchema(reaction=gluex.channels.Reaction('1_14__16_16_14'), exclusive=True, project=[])
+    with pytest.raises(laddu.LadduError, match='invalid parent index 9'):
+        list(gluex.io.read_thrown_tree(thrown, schema=schema).batches())

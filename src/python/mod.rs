@@ -8,7 +8,6 @@ mod dataframe;
 mod datasets;
 mod exceptions;
 mod execution;
-mod flat_root;
 mod generation;
 mod io;
 mod laddu_types;

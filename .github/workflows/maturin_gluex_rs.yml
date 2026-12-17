@@ -32,7 +32,7 @@ jobs:
           uv venv
           . .venv/bin/activate
           echo PATH=$PATH >> $GITHUB_ENV
-          uvx maturin develop --uv --generate-stubs --extras root-io,plots,tests
+          uvx maturin develop --uv --generate-stubs --extras plots,tests
       - run: uvx ruff@0.17.6 check .yamloom.py python src/python
       - run: uvx ty@1.2.0 check python/tests
       - run: uv run --no-sync pytest python/tests
@@ -86,7 +86,7 @@ jobs:
               - "3.14"
               - 3.14t
               - pypy3.11
-          - runner: ubuntu-22.04
+          - runner: ubuntu-24.04-arm
             target: aarch64
             python_versions:
               - "3.11"
@@ -128,9 +128,11 @@ jobs:
           manylinux: "2014"
           target: ${{ matrix.platform.target }}
           sccache: ${{ !(startsWith(github.ref, 'refs/tags/')) }}
+          before-script-linux: |-
+            if [[ -n "${TARGET_SYSROOT:-}" ]]; then
+                export "CC_${CARGO_BUILD_TARGET//-/_}=clang --target=$CARGO_BUILD_TARGET --sysroot=$TARGET_SYSROOT"
+            fi
           args: --release --out dist --generate-stubs --manifest-path Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
-        env:
-          CFLAGS_aarch64_unknown_linux_gnu: "-D__ARM_ARCH=8"
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
